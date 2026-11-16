@@ -1,57 +1,251 @@
+
 <script setup lang="ts">
 import { ref, onMounted } from 'vue';
 import { useDb } from './composables/useDb';
+import Sidebar from './components/Sidebar.vue';
 
-const { entities, loading, loadEntities, addEntity } = useDb();
+const { entities, people, loading, loadEntities, loadPeople, addEntity, addPerson, linkNodes } = useDb();
 
-const name = ref('');
-const type = ref('Company');
-const location = ref('');
+const activeTab = ref<'entities' | 'people' | 'relationships'>('entities');
 
-async function handleSubmit() {
-  if (!name.value) return;
-  await addEntity(name.value, type.value, location.value);
-  name.value = '';
-  location.value = '';
+// Entity Form State
+const entityName = ref('');
+const entityType = ref('Company');
+const entityLocation = ref('');
+
+// Person Form State
+const personName = ref('');
+const personRole = ref('');
+const personEmail = ref('');
+
+// Relationship Form State
+const fromNodeId = ref('');
+const toNodeId = ref('');
+const relationType = ref('WORKS_AT');
+
+async function handleEntitySubmit() {
+  if (!entityName.value) return;
+  await addEntity(entityName.value, entityType.value, entityLocation.value);
+  entityName.value = '';
+  entityLocation.value = '';
+}
+
+async function handlePersonSubmit() {
+  if (!personName.value) return;
+  await addPerson(personName.value, personRole.value, personEmail.value);
+  personName.value = '';
+  personRole.value = '';
+  personEmail.value = '';
+}
+
+async function handleRelationshipSubmit() {
+  if (!fromNodeId.value || !toNodeId.value) return;
+  await linkNodes(fromNodeId.value, toNodeId.value, relationType.value);
+  alert(`Linked ${fromNodeId.value} -> [${relationType.value}] -> ${toNodeId.value}`);
 }
 
 onMounted(() => {
   loadEntities();
+  loadPeople();
 });
 </script>
 
 <template>
-  <main class="container">
-    <h1>Delil Network Database</h1>
+  <div class="app-layout">
+    <!-- Collapsible Sidebar -->
+    <Sidebar :active-tab="activeTab" @select-tab="(tab) => activeTab = tab" />
 
-    <form @submit.prevent="handleSubmit" class="form">
-      <input v-model="name" placeholder="Entity Name (e.g. Kocaeli University)" required />
-      <select v-model="type">
-        <option value="Government">Government Agency</option>
-        <option value="University">University</option>
-        <option value="Company">Private Company</option>
-        <option value="NGO">NGO</option>
-        <option value="ResearchCenter">Research Center</option>
-      </select>
-      <input v-model="location" placeholder="Location (e.g. Izmit / Kocaeli)" />
-      <button type="submit">Add Node to Graph</button>
-    </form>
+    <!-- Main Workspace -->
+    <main class="workspace">
+      <header class="workspace-header">
+        <h2>{{ activeTab.toUpperCase() }} MANAGEMENT</h2>
+      </header>
 
-    <section class="list">
-      <h2>Stored Nodes ({{ entities.length }})</h2>
-      <div v-if="loading">Loading database...</div>
-      <ul v-else>
-        <li v-for="item in entities" :key="item.id">
-          <strong>{{ item.name }}</strong> ({{ item.entity_type }}) - {{ item.location || 'No Location' }}
-        </li>
-      </ul>
-    </section>
-  </main>
+      <div class="workspace-content">
+        <!-- ENTITIES TAB -->
+        <section v-if="activeTab === 'entities'" class="panel">
+          <h3>Add Organization Node</h3>
+          <form @submit.prevent="handleEntitySubmit" class="form">
+            <input v-model="entityName" placeholder="Entity Name (e.g. Kocaeli University)" required />
+            <select v-model="entityType">
+              <option value="Government">Government Agency</option>
+              <option value="University">University</option>
+              <option value="Company">Private Company</option>
+              <option value="NGO">NGO</option>
+              <option value="ResearchCenter">Research Center</option>
+            </select>
+            <input v-model="entityLocation" placeholder="Location (e.g. Izmit / Kocaeli)" />
+            <button type="submit">Save Entity</button>
+          </form>
+
+          <div class="list">
+            <h4>Entities ({{ entities.length }})</h4>
+            <ul>
+              <li v-for="item in entities" :key="item.id">
+                <code>{{ item.id }}</code> | <strong>{{ item.name }}</strong> ({{ item.entity_type }})
+              </li>
+            </ul>
+          </div>
+        </section>
+
+        <!-- PEOPLE TAB -->
+        <section v-if="activeTab === 'people'" class="panel">
+          <h3>Add Person Node</h3>
+          <form @submit.prevent="handlePersonSubmit" class="form">
+            <input v-model="personName" placeholder="Full Name" required />
+            <input v-model="personRole" placeholder="Role / Position (e.g. Procurement Lead)" required />
+            <input v-model="personEmail" placeholder="Email Address" />
+            <button type="submit">Save Person</button>
+          </form>
+
+          <div class="list">
+            <h4>People ({{ people.length }})</h4>
+            <ul>
+              <li v-for="person in people" :key="person.id">
+                <code>{{ person.id }}</code> | <strong>{{ person.name }}</strong> - {{ person.role }}
+              </li>
+            </ul>
+          </div>
+        </section>
+
+        <!-- RELATIONSHIPS TAB -->
+        <section v-if="activeTab === 'relationships'" class="panel">
+          <h3>Connect Nodes (Graph Edge)</h3>
+          <form @submit.prevent="handleRelationshipSubmit" class="form">
+            <label>Source Node (From):</label>
+            <select v-model="fromNodeId" required>
+              <option value="" disabled>Select Source</option>
+              <optgroup label="Entities">
+                <option v-for="e in entities" :key="e.id" :value="e.id">{{ e.name }} ({{ e.id }})</option>
+              </optgroup>
+              <optgroup label="People">
+                <option v-for="p in people" :key="p.id" :value="p.id">{{ p.name }} ({{ p.id }})</option>
+              </optgroup>
+            </select>
+
+            <label>Relationship Type:</label>
+            <select v-model="relationType">
+              <option value="WORKS_AT">WORKS_AT (Person -> Entity)</option>
+              <option value="SUPPLIES_TO">SUPPLIES_TO (Entity -> Entity)</option>
+              <option value="REGULATES">REGULATES (Gov -> Entity)</option>
+              <option value="PARTNERS_WITH">PARTNERS_WITH (Entity -> Entity)</option>
+              <option value="FUNDED_BY">FUNDED_BY (Entity -> Entity)</option>
+              <option value="INTRODUCED_BY">INTRODUCED_BY (Person -> Person)</option>
+            </select>
+
+            <label>Target Node (To):</label>
+            <select v-model="toNodeId" required>
+              <option value="" disabled>Select Target</option>
+              <optgroup label="Entities">
+                <option v-for="e in entities" :key="e.id" :value="e.id">{{ e.name }} ({{ e.id }})</option>
+              </optgroup>
+              <optgroup label="People">
+                <option v-for="p in people" :key="p.id" :value="p.id">{{ p.name }} ({{ p.id }})</option>
+              </optgroup>
+            </select>
+
+            <button type="submit">Create Graph Link</button>
+          </form>
+        </section>
+      </div>
+    </main>
+  </div>
 </template>
 
 <style scoped>
-.container { max-width: 600px; margin: 2rem auto; font-family: sans-serif; padding: 1rem; }
-.form { display: flex; flex-direction: column; gap: 0.8rem; margin-bottom: 2rem; }
-input, select, button { padding: 0.6rem; font-size: 1rem; }
-button { cursor: pointer; background: #2b6cb0; color: white; border: none; border-radius: 4px; }
+.app-layout {
+  display: flex;
+  height: 100vh;
+  width: 100vw;
+  background-color: var(--bg-main);
+  color: var(--text-primary);
+  overflow: hidden;
+}
+
+.workspace {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  overflow-y: auto;
+}
+
+.workspace-header {
+  padding: 1.25rem 2rem;
+  border-bottom: 1px solid var(--border-color);
+  background-color: var(--bg-header);
+}
+
+.workspace-header h2 {
+  margin: 0;
+  font-size: 1rem;
+  letter-spacing: 0.05em;
+  color: var(--text-secondary);
+}
+
+.workspace-content {
+  padding: 2rem;
+  max-width: 900px;
+}
+
+.panel {
+  background: var(--bg-panel);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  padding: 1.5rem;
+}
+
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  margin-bottom: 2rem;
+}
+
+input, select {
+  background: var(--bg-input);
+  border: 1px solid var(--border-color);
+  color: var(--text-primary);
+  padding: 0.75rem;
+  border-radius: 6px;
+  font-size: 0.95rem;
+}
+
+input:focus, select:focus {
+  outline: none;
+  border-color: var(--accent-color);
+}
+
+button[type="submit"] {
+  background: var(--accent-color);
+  color: white;
+  border: none;
+  padding: 0.75rem;
+  border-radius: 6px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s;
+}
+
+button[type="submit"]:hover {
+  background: var(--accent-hover);
+}
+
+code {
+  background: var(--code-bg);
+  color: var(--code-text);
+  padding: 0.2rem 0.5rem;
+  border-radius: 4px;
+  font-family: monospace;
+}
+
+.list ul {
+  list-style: none;
+  padding: 0;
+}
+
+.list li {
+  padding: 0.75rem;
+  border-bottom: 1px solid var(--border-color);
+}
 </style>

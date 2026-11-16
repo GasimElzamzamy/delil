@@ -8,8 +8,16 @@ export interface EntityNode {
     location?: string;
 }
 
+export interface PersonNode {
+    id?: string;
+    name: string;
+    role: string;
+    email?: string;
+}
+
 export function useDb() {
     const entities = ref<EntityNode[]>([]);
+    const people = ref<PersonNode[]>([]);
     const loading = ref(false);
 
     async function loadEntities() {
@@ -23,23 +31,48 @@ export function useDb() {
         }
     }
 
-    async function addEntity(name: string, entityType: string, location?: string) {
+    async function loadPeople() {
         try {
-            await invoke<string>("create_entity", {
-                name,
-                entityType,
-                location,
-            });
-            await loadEntities();
+            people.value = await invoke<PersonNode[]>("fetch_all_people");
         } catch (err) {
-            console.error("Error adding entity:", err);
+            console.error("Error fetching people:", err);
         }
+    }
+
+    async function addEntity(name: string, entityType: string, location?: string) {
+        await invoke<EntityNode>("create_entity", {
+            name,
+            entityType,
+            location,
+        });
+        await loadEntities();
+    }
+
+    async function addPerson(name: string, role: string, email?: string) {
+        await invoke<PersonNode>("create_person", {
+            name,
+            role,
+            email,
+        });
+        await loadPeople();
+    }
+
+    async function linkNodes(fromId: string, toId: string, relationType: string) {
+        await invoke<string>("create_relationship", {
+            fromId,
+            toId,
+            relationType,
+        });
     }
 
     return {
         entities,
+        people,
         loading,
         loadEntities,
+        loadPeople,
         addEntity,
+        addPerson,
+        linkNodes,
     };
 }

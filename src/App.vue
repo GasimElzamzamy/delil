@@ -1,160 +1,251 @@
+
 <script setup lang="ts">
-import { ref } from "vue";
-import { invoke } from "@tauri-apps/api/core";
+import { ref, onMounted } from 'vue';
+import { useDb } from './composables/useDb';
+import Sidebar from './components/Sidebar.vue';
 
-const greetMsg = ref("");
-const name = ref("");
+const { entities, people, loading, loadEntities, loadPeople, addEntity, addPerson, linkNodes } = useDb();
 
-async function greet() {
-  // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
-  greetMsg.value = await invoke("greet", { name: name.value });
+const activeTab = ref<'entities' | 'people' | 'relationships'>('entities');
+
+// Entity Form State
+const entityName = ref('');
+const entityType = ref('Company');
+const entityLocation = ref('');
+
+// Person Form State
+const personName = ref('');
+const personRole = ref('');
+const personEmail = ref('');
+
+// Relationship Form State
+const fromNodeId = ref('');
+const toNodeId = ref('');
+const relationType = ref('WORKS_AT');
+
+async function handleEntitySubmit() {
+  if (!entityName.value) return;
+  await addEntity(entityName.value, entityType.value, entityLocation.value);
+  entityName.value = '';
+  entityLocation.value = '';
 }
+
+async function handlePersonSubmit() {
+  if (!personName.value) return;
+  await addPerson(personName.value, personRole.value, personEmail.value);
+  personName.value = '';
+  personRole.value = '';
+  personEmail.value = '';
+}
+
+async function handleRelationshipSubmit() {
+  if (!fromNodeId.value || !toNodeId.value) return;
+  await linkNodes(fromNodeId.value, toNodeId.value, relationType.value);
+  alert(`Linked ${fromNodeId.value} -> [${relationType.value}] -> ${toNodeId.value}`);
+}
+
+onMounted(() => {
+  loadEntities();
+  loadPeople();
+});
 </script>
 
 <template>
-  <main class="container">
-    <h1>Welcome to Tauri + Vue</h1>
+  <div class="app-layout">
+    <!-- Collapsible Sidebar -->
+    <Sidebar :active-tab="activeTab" @select-tab="(tab) => activeTab = tab" />
 
-    <div class="row">
-      <a href="https://vite.dev" target="_blank">
-        <img src="/vite.svg" class="logo vite" alt="Vite logo" />
-      </a>
-      <a href="https://tauri.app" target="_blank">
-        <img src="/tauri.svg" class="logo tauri" alt="Tauri logo" />
-      </a>
-      <a href="https://vuejs.org/" target="_blank">
-        <img src="./assets/vue.svg" class="logo vue" alt="Vue logo" />
-      </a>
-    </div>
-    <p>Click on the Tauri, Vite, and Vue logos to learn more.</p>
+    <!-- Main Workspace -->
+    <main class="workspace">
+      <header class="workspace-header">
+        <h2>{{ activeTab.toUpperCase() }} MANAGEMENT</h2>
+      </header>
 
-    <form class="row" @submit.prevent="greet">
-      <input id="greet-input" v-model="name" placeholder="Enter a name..." />
-      <button type="submit">Greet</button>
-    </form>
-    <p>{{ greetMsg }}</p>
-  </main>
+      <div class="workspace-content">
+        <!-- ENTITIES TAB -->
+        <section v-if="activeTab === 'entities'" class="panel">
+          <h3>Add Organization Node</h3>
+          <form @submit.prevent="handleEntitySubmit" class="form">
+            <input v-model="entityName" placeholder="Entity Name (e.g. Kocaeli University)" required />
+            <select v-model="entityType">
+              <option value="Government">Government Agency</option>
+              <option value="University">University</option>
+              <option value="Company">Private Company</option>
+              <option value="NGO">NGO</option>
+              <option value="ResearchCenter">Research Center</option>
+            </select>
+            <input v-model="entityLocation" placeholder="Location (e.g. Izmit / Kocaeli)" />
+            <button type="submit">Save Entity</button>
+          </form>
+
+          <div class="list">
+            <h4>Entities ({{ entities.length }})</h4>
+            <ul>
+              <li v-for="item in entities" :key="item.id">
+                <code>{{ item.id }}</code> | <strong>{{ item.name }}</strong> ({{ item.entity_type }})
+              </li>
+            </ul>
+          </div>
+        </section>
+
+        <!-- PEOPLE TAB -->
+        <section v-if="activeTab === 'people'" class="panel">
+          <h3>Add Person Node</h3>
+          <form @submit.prevent="handlePersonSubmit" class="form">
+            <input v-model="personName" placeholder="Full Name" required />
+            <input v-model="personRole" placeholder="Role / Position (e.g. Procurement Lead)" required />
+            <input v-model="personEmail" placeholder="Email Address" />
+            <button type="submit">Save Person</button>
+          </form>
+
+          <div class="list">
+            <h4>People ({{ people.length }})</h4>
+            <ul>
+              <li v-for="person in people" :key="person.id">
+                <code>{{ person.id }}</code> | <strong>{{ person.name }}</strong> - {{ person.role }}
+              </li>
+            </ul>
+          </div>
+        </section>
+
+        <!-- RELATIONSHIPS TAB -->
+        <section v-if="activeTab === 'relationships'" class="panel">
+          <h3>Connect Nodes (Graph Edge)</h3>
+          <form @submit.prevent="handleRelationshipSubmit" class="form">
+            <label>Source Node (From):</label>
+            <select v-model="fromNodeId" required>
+              <option value="" disabled>Select Source</option>
+              <optgroup label="Entities">
+                <option v-for="e in entities" :key="e.id" :value="e.id">{{ e.name }} ({{ e.id }})</option>
+              </optgroup>
+              <optgroup label="People">
+                <option v-for="p in people" :key="p.id" :value="p.id">{{ p.name }} ({{ p.id }})</option>
+              </optgroup>
+            </select>
+
+            <label>Relationship Type:</label>
+            <select v-model="relationType">
+              <option value="WORKS_AT">WORKS_AT (Person -> Entity)</option>
+              <option value="SUPPLIES_TO">SUPPLIES_TO (Entity -> Entity)</option>
+              <option value="REGULATES">REGULATES (Gov -> Entity)</option>
+              <option value="PARTNERS_WITH">PARTNERS_WITH (Entity -> Entity)</option>
+              <option value="FUNDED_BY">FUNDED_BY (Entity -> Entity)</option>
+              <option value="INTRODUCED_BY">INTRODUCED_BY (Person -> Person)</option>
+            </select>
+
+            <label>Target Node (To):</label>
+            <select v-model="toNodeId" required>
+              <option value="" disabled>Select Target</option>
+              <optgroup label="Entities">
+                <option v-for="e in entities" :key="e.id" :value="e.id">{{ e.name }} ({{ e.id }})</option>
+              </optgroup>
+              <optgroup label="People">
+                <option v-for="p in people" :key="p.id" :value="p.id">{{ p.name }} ({{ p.id }})</option>
+              </optgroup>
+            </select>
+
+            <button type="submit">Create Graph Link</button>
+          </form>
+        </section>
+      </div>
+    </main>
+  </div>
 </template>
 
 <style scoped>
-.logo.vite:hover {
-  filter: drop-shadow(0 0 2em #747bff);
+.app-layout {
+  display: flex;
+  height: 100vh;
+  width: 100vw;
+  background-color: var(--bg-main);
+  color: var(--text-primary);
+  overflow: hidden;
 }
 
-.logo.vue:hover {
-  filter: drop-shadow(0 0 2em #249b73);
-}
-
-</style>
-<style>
-:root {
-  font-family: Inter, Avenir, Helvetica, Arial, sans-serif;
-  font-size: 16px;
-  line-height: 24px;
-  font-weight: 400;
-
-  color: #0f0f0f;
-  background-color: #f6f6f6;
-
-  font-synthesis: none;
-  text-rendering: optimizeLegibility;
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
-  -webkit-text-size-adjust: 100%;
-}
-
-.container {
-  margin: 0;
-  padding-top: 10vh;
+.workspace {
+  flex: 1;
   display: flex;
   flex-direction: column;
-  justify-content: center;
-  text-align: center;
+  height: 100%;
+  overflow-y: auto;
 }
 
-.logo {
-  height: 6em;
-  padding: 1.5em;
-  will-change: filter;
-  transition: 0.75s;
+.workspace-header {
+  padding: 1.25rem 2rem;
+  border-bottom: 1px solid var(--border-color);
+  background-color: var(--bg-header);
 }
 
-.logo.tauri:hover {
-  filter: drop-shadow(0 0 2em #24c8db);
+.workspace-header h2 {
+  margin: 0;
+  font-size: 1rem;
+  letter-spacing: 0.05em;
+  color: var(--text-secondary);
 }
 
-.row {
-  display: flex;
-  justify-content: center;
+.workspace-content {
+  padding: 2rem;
+  max-width: 900px;
 }
 
-a {
-  font-weight: 500;
-  color: #646cff;
-  text-decoration: inherit;
-}
-
-a:hover {
-  color: #535bf2;
-}
-
-h1 {
-  text-align: center;
-}
-
-input,
-button {
+.panel {
+  background: var(--bg-panel);
+  border: 1px solid var(--border-color);
   border-radius: 8px;
-  border: 1px solid transparent;
-  padding: 0.6em 1.2em;
-  font-size: 1em;
-  font-weight: 500;
-  font-family: inherit;
-  color: #0f0f0f;
-  background-color: #ffffff;
-  transition: border-color 0.25s;
-  box-shadow: 0 2px 2px rgba(0, 0, 0, 0.2);
+  padding: 1.5rem;
 }
 
-button {
-  cursor: pointer;
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  margin-bottom: 2rem;
 }
 
-button:hover {
-  border-color: #396cd8;
-}
-button:active {
-  border-color: #396cd8;
-  background-color: #e8e8e8;
+input, select {
+  background: var(--bg-input);
+  border: 1px solid var(--border-color);
+  color: var(--text-primary);
+  padding: 0.75rem;
+  border-radius: 6px;
+  font-size: 0.95rem;
 }
 
-input,
-button {
+input:focus, select:focus {
   outline: none;
+  border-color: var(--accent-color);
 }
 
-#greet-input {
-  margin-right: 5px;
+button[type="submit"] {
+  background: var(--accent-color);
+  color: white;
+  border: none;
+  padding: 0.75rem;
+  border-radius: 6px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    color: #f6f6f6;
-    background-color: #2f2f2f;
-  }
-
-  a:hover {
-    color: #24c8db;
-  }
-
-  input,
-  button {
-    color: #ffffff;
-    background-color: #0f0f0f98;
-  }
-  button:active {
-    background-color: #0f0f0f69;
-  }
+button[type="submit"]:hover {
+  background: var(--accent-hover);
 }
 
+code {
+  background: var(--code-bg);
+  color: var(--code-text);
+  padding: 0.2rem 0.5rem;
+  border-radius: 4px;
+  font-family: monospace;
+}
+
+.list ul {
+  list-style: none;
+  padding: 0;
+}
+
+.list li {
+  padding: 0.75rem;
+  border-bottom: 1px solid var(--border-color);
+}
 </style>

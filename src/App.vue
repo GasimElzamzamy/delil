@@ -1,12 +1,15 @@
-
 <script setup lang="ts">
 import { ref, onMounted } from 'vue';
 import { useDb } from './composables/useDb';
-import Sidebar from './components/Sidebar.vue';
+import Sidebar, { type TabType } from './components/Sidebar.vue';
+import DashboardView from './views/DashboardView.vue';
+import NetworkMapView from './views/NetworkMapView.vue';
+import SettingsView from './views/SettingsView.vue';
 
-const { entities, people, loading, loadEntities, loadPeople, addEntity, addPerson, linkNodes } = useDb();
 
-const activeTab = ref<'entities' | 'people' | 'relationships'>('entities');
+const { entities, people, loadEntities, loadPeople, addEntity, addPerson, linkNodes } = useDb();
+
+const activeTab = ref<TabType>('dashboard');
 
 // Entity Form State
 const entityName = ref('');
@@ -52,17 +55,26 @@ onMounted(() => {
 
 <template>
   <div class="app-layout">
-    <!-- Collapsible Sidebar -->
     <Sidebar :active-tab="activeTab" @select-tab="(tab) => activeTab = tab" />
 
-    <!-- Main Workspace -->
     <main class="workspace">
       <header class="workspace-header">
-        <h2>{{ activeTab.toUpperCase() }} MANAGEMENT</h2>
+        <h2>{{ activeTab.toUpperCase() }} WORKSPACE</h2>
       </header>
 
       <div class="workspace-content">
-        <!-- ENTITIES TAB -->
+        <!-- DASHBOARD VIEW -->
+        <DashboardView 
+          v-if="activeTab === 'dashboard'" 
+          :entity-count="entities.length" 
+          :people-count="people.length"
+          @navigate="(tab) => activeTab = tab as TabType"
+        />
+
+        <!-- NETWORK MAP VIEW -->
+        <NetworkMapView v-if="activeTab === 'map'" />
+
+        <!-- ENTITIES DIRECTORY -->
         <section v-if="activeTab === 'entities'" class="panel">
           <h3>Add Organization Node</h3>
           <form @submit.prevent="handleEntitySubmit" class="form">
@@ -88,7 +100,7 @@ onMounted(() => {
           </div>
         </section>
 
-        <!-- PEOPLE TAB -->
+        <!-- PEOPLE DIRECTORY -->
         <section v-if="activeTab === 'people'" class="panel">
           <h3>Add Person Node</h3>
           <form @submit.prevent="handlePersonSubmit" class="form">
@@ -108,7 +120,7 @@ onMounted(() => {
           </div>
         </section>
 
-        <!-- RELATIONSHIPS TAB -->
+        <!-- RELATIONSHIPS PANEL -->
         <section v-if="activeTab === 'relationships'" class="panel">
           <h3>Connect Nodes (Graph Edge)</h3>
           <form @submit.prevent="handleRelationshipSubmit" class="form">
@@ -147,6 +159,8 @@ onMounted(() => {
             <button type="submit">Create Graph Link</button>
           </form>
         </section>
+
+        <SettingsView v-if="activeTab === 'settings'" />
       </div>
     </main>
   </div>
@@ -178,14 +192,14 @@ onMounted(() => {
 
 .workspace-header h2 {
   margin: 0;
-  font-size: 1rem;
+  font-size: 0.9rem;
   letter-spacing: 0.05em;
   color: var(--text-secondary);
 }
 
 .workspace-content {
   padding: 2rem;
-  max-width: 900px;
+  flex: 1;
 }
 
 .panel {
@@ -193,6 +207,7 @@ onMounted(() => {
   border: 1px solid var(--border-color);
   border-radius: 8px;
   padding: 1.5rem;
+  max-width: 900px;
 }
 
 .form {

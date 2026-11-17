@@ -1,11 +1,30 @@
 import { invoke } from "@tauri-apps/api/core";
 import { ref } from "vue";
 
+export interface FieldConfig {
+    key: string;
+    label: string;
+    field_type: "text" | "number" | "select";
+    required: boolean;
+    options?: string[];
+}
+
+export interface EntityTypeSchema {
+    id?: string;
+    name: string;
+    label: string;
+    shape?: string;
+    color?: string;
+    icon?: string;
+    fields: FieldConfig[];
+}
+
 export interface EntityNode {
     id?: string;
     name: string;
     entity_type: string;
     location?: string;
+    attributes?: Record<string, any>;
 }
 
 export interface PersonNode {
@@ -22,13 +41,47 @@ export interface RelationshipEdge {
     relation_type?: string;
 }
 
-// Module-level global state shared across all components
 const entities = ref<EntityNode[]>([]);
 const people = ref<PersonNode[]>([]);
 const relationships = ref<RelationshipEdge[]>([]);
+const entityTypes = ref<EntityTypeSchema[]>([]);
 const loading = ref(false);
 
 export function useDb() {
+    async function loadEntityTypes() {
+        try {
+            entityTypes.value = await invoke<EntityTypeSchema[]>("fetch_entity_types");
+        } catch (err) {
+            console.error("Error fetching entity types:", err);
+        }
+    }
+
+    async function saveEntityType(
+        id: string | null,
+        name: string,
+        label: string,
+        shape: string,
+        color: string,
+        icon: string,
+        fields: FieldConfig[]
+    ) {
+        await invoke<EntityTypeSchema>("save_entity_type", {
+            id,
+            name,
+            label,
+            shape,
+            color,
+            icon,
+            fields,
+        });
+        await loadEntityTypes();
+    }
+
+    async function deleteEntityType(id: string) {
+        await invoke<string>("delete_entity_type", { id });
+        await loadEntityTypes();
+    }
+
     async function loadEntities() {
         loading.value = true;
         try {
@@ -58,8 +111,13 @@ export function useDb() {
         }
     }
 
-    async function addEntity(name: string, entityType: string, location?: string) {
-        await invoke<EntityNode>("create_entity", { name, entityType, location });
+    async function addEntity(name: string, entityType: string, location?: string, attributes?: Record<string, any>) {
+        await invoke<EntityNode>("create_entity", { name, entityType, location, attributes });
+        await loadEntities();
+    }
+
+    async function updateEntity(id: string, name: string, entityType: string, attributes?: Record<string, any>) {
+        await invoke<EntityNode>("update_entity", { id, name, entityType, attributes });
         await loadEntities();
     }
 
@@ -81,7 +139,7 @@ export function useDb() {
     async function deleteEntity(id: string) {
         await invoke<string>("delete_entity", { id });
         await loadEntities();
-        await loadRelationships(); // Also refresh edges in case associated links changed
+        await loadRelationships();
     }
 
     async function deletePerson(id: string) {
@@ -90,16 +148,16 @@ export function useDb() {
         await loadRelationships();
     }
 
-    async function updateEdge(edgeId: string, relationType: string) {
-        await invoke<string>("update_relationship", { edgeId, relationType });
-        await loadRelationships();
-    }
-
     return {
         entities,
         people,
         relationships,
+        entityTypes,
         loading,
+        loadEntityTypes,
+        saveEntityType,
+        deleteEntityType,
+        updateEntity,
         loadEntities,
         loadPeople,
         loadRelationships,
@@ -109,6 +167,5 @@ export function useDb() {
         deleteEdge,
         deleteEntity,
         deletePerson,
-        updateEdge,
     };
 }

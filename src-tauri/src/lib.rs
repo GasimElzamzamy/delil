@@ -9,11 +9,32 @@ pub struct AppState {
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct FieldConfig {
+    pub key: String,
+    pub label: String,
+    pub field_type: String, // "text" | "number" | "select"
+    pub required: bool,
+    pub options: Option<Vec<String>>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct EntityTypeSchema {
+    pub id: Option<String>,
+    pub name: String,
+    pub label: String,
+    pub shape: Option<String>,
+    pub color: Option<String>,
+    pub icon: Option<String>,
+    pub fields: Vec<FieldConfig>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct EntityNode {
     pub id: Option<String>,
     pub name: String,
     pub entity_type: String,
     pub location: Option<String>,
+    pub attributes: Option<serde_json::Value>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -32,20 +53,78 @@ pub struct RelationshipEdge {
     pub relation_type: Option<String>,
 }
 
+// --- ENTITY TYPE CRUD COMMANDS ---
+
+#[tauri::command]
+async fn save_entity_type(
+    state: State<'_, AppState>,
+    id: Option<String>,
+    name: String,
+    label: String,
+    shape: Option<String>,
+    color: Option<String>,
+    icon: Option<String>,
+    fields: Vec<FieldConfig>,
+) -> Result<EntityTypeSchema, String> {
+    let record_id =
+        id.unwrap_or_else(|| format!("entity_type:{}", name.to_lowercase().replace(' ', "_")));
+
+    // Native SurrealDB 2.x UPSERT statement
+    let sql = format!(
+        "UPSERT {} SET name = $name, label = $label, shape = $shape, color = $color, icon = $icon, fields = $fields RETURN type::string(id) AS id, name, label, shape, color, icon, fields;",
+        record_id
+    );
+
+    let mut response = state
+        .db
+        .query(&sql)
+        .bind(("name", name))
+        .bind(("label", label))
+        .bind(("shape", shape.unwrap_or_else(|| "ellipse".into())))
+        .bind(("color", color.unwrap_or_else(|| "#3182ce".into())))
+        .bind(("icon", icon))
+        .bind(("fields", fields))
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let schema: Option<EntityTypeSchema> = response.take(0).map_err(|e| e.to_string())?;
+    schema.ok_or_else(|| "Failed to save entity type schema".into())
+}
+
+#[tauri::command]
+async fn fetch_entity_types(state: State<'_, AppState>) -> Result<Vec<EntityTypeSchema>, String> {
+    let sql =
+        "SELECT type::string(id) AS id, name, label, shape, color, icon, fields FROM entity_type;";
+    let mut response = state.db.query(sql).await.map_err(|e| e.to_string())?;
+    let types: Vec<EntityTypeSchema> = response.take(0).unwrap_or_default();
+    Ok(types)
+}
+
+#[tauri::command]
+async fn delete_entity_type(state: State<'_, AppState>, id: String) -> Result<String, String> {
+    let sql = format!("DELETE {};", id);
+    state.db.query(&sql).await.map_err(|e| e.to_string())?;
+    Ok("Entity type deleted successfully".into())
+}
+
+// --- ENTITY CRUD COMMANDS ---
+
 #[tauri::command]
 async fn create_entity(
     state: State<'_, AppState>,
     name: String,
     entity_type: String,
     location: Option<String>,
+    attributes: Option<serde_json::Value>,
 ) -> Result<EntityNode, String> {
-    let sql = "CREATE ONLY entity SET name = $name, entity_type = $entity_type, location = $location RETURN type::string(id) AS id, name, entity_type, location;";
+    let sql = "CREATE ONLY entity SET name = $name, entity_type = $entity_type, location = $location, attributes = $attributes RETURN type::string(id) AS id, name, entity_type, location, attributes;";
     let result: Result<Option<EntityNode>, _> = state
         .db
         .query(sql)
         .bind(("name", name))
         .bind(("entity_type", entity_type))
         .bind(("location", location))
+        .bind(("attributes", attributes.unwrap_or(serde_json::json!({}))))
         .await
         .map_err(|e| e.to_string())?
         .take(0);
@@ -58,12 +137,46 @@ async fn create_entity(
 }
 
 #[tauri::command]
+async fn update_entity(
+    state: State<'_, AppState>,
+    id: String,
+    name: String,
+    entity_type: String,
+    attributes: Option<serde_json::Value>,
+) -> Result<EntityNode, String> {
+    let sql = format!(
+        "UPDATE {} SET name = $name, entity_type = $entity_type, attributes = $attributes RETURN type::string(id) AS id, name, entity_type, attributes;",
+        id
+    );
+    let mut response = state
+        .db
+        .query(&sql)
+        .bind(("name", name))
+        .bind(("entity_type", entity_type))
+        .bind(("attributes", attributes.unwrap_or(serde_json::json!({}))))
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let node: Option<EntityNode> = response.take(0).map_err(|e| e.to_string())?;
+    node.ok_or_else(|| "Failed to update entity".into())
+}
+
+#[tauri::command]
 async fn fetch_all_entities(state: State<'_, AppState>) -> Result<Vec<EntityNode>, String> {
-    let sql = "SELECT type::string(id) AS id, name, entity_type, location FROM entity;";
+    let sql = "SELECT type::string(id) AS id, name, entity_type, location, attributes FROM entity;";
     let mut response = state.db.query(sql).await.map_err(|e| e.to_string())?;
     let entities: Vec<EntityNode> = response.take(0).map_err(|e| e.to_string())?;
     Ok(entities)
 }
+
+#[tauri::command]
+async fn delete_entity(state: State<'_, AppState>, id: String) -> Result<String, String> {
+    let sql = format!("DELETE {};", id);
+    state.db.query(&sql).await.map_err(|e| e.to_string())?;
+    Ok("Entity deleted successfully".into())
+}
+
+// --- PERSON CRUD COMMANDS ---
 
 #[tauri::command]
 async fn create_person(
@@ -99,6 +212,15 @@ async fn fetch_all_people(state: State<'_, AppState>) -> Result<Vec<PersonNode>,
 }
 
 #[tauri::command]
+async fn delete_person(state: State<'_, AppState>, id: String) -> Result<String, String> {
+    let sql = format!("DELETE {};", id);
+    state.db.query(&sql).await.map_err(|e| e.to_string())?;
+    Ok("Person deleted successfully".into())
+}
+
+// --- RELATIONSHIP COMMANDS ---
+
+#[tauri::command]
 async fn create_relationship(
     state: State<'_, AppState>,
     from_id: String,
@@ -107,7 +229,6 @@ async fn create_relationship(
 ) -> Result<String, String> {
     let edge_table = relation_type.to_lowercase().replace(' ', "_");
 
-    // Convert string parameters to SurrealDB Record IDs (Thing) for exact edge matching
     let check_sql = format!(
         "SELECT type::string(id) AS id FROM {} WHERE in = type::thing($from) AND out = type::thing($to);",
         edge_table
@@ -125,12 +246,11 @@ async fn create_relationship(
 
     if !existing.is_empty() {
         return Err(format!(
-            "Duplicate Link Blocked: A '{}' relationship from '{}' to '{}' already exists.",
+            "Duplicate Blocked: A '{}' relationship from '{}' to '{}' already exists.",
             relation_type, from_id, to_id
         ));
     }
 
-    // Create edge if duplicate check passes
     let sql = format!(
         "RELATE {} -> {} -> {} SET relation_type = $rel;",
         from_id, edge_table, to_id
@@ -181,37 +301,6 @@ async fn delete_relationship(
     Ok("Relationship deleted successfully".into())
 }
 
-#[tauri::command]
-async fn delete_entity(state: State<'_, AppState>, id: String) -> Result<String, String> {
-    let sql = format!("DELETE {};", id);
-    state.db.query(&sql).await.map_err(|e| e.to_string())?;
-    Ok("Entity deleted successfully".into())
-}
-
-#[tauri::command]
-async fn delete_person(state: State<'_, AppState>, id: String) -> Result<String, String> {
-    let sql = format!("DELETE {};", id);
-    state.db.query(&sql).await.map_err(|e| e.to_string())?;
-    Ok("Person deleted successfully".into())
-}
-
-#[tauri::command]
-async fn update_relationship(
-    state: State<'_, AppState>,
-    edge_id: String,
-    relation_type: String,
-) -> Result<String, String> {
-    let sql = format!("UPDATE {} SET relation_type = $rel;", edge_id);
-    state
-        .db
-        .query(&sql)
-        .bind(("rel", relation_type))
-        .await
-        .map_err(|e| e.to_string())?;
-
-    Ok("Relationship updated successfully".into())
-}
-
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -229,6 +318,22 @@ pub fn run() {
                     .await
                     .expect("Failed to set namespace/database");
 
+                let tables = [
+                    "works_at",
+                    "supplies_to",
+                    "regulates",
+                    "partners_with",
+                    "funded_by",
+                    "introduced_by",
+                ];
+                for t in tables {
+                    let idx_sql = format!(
+                        "DEFINE INDEX IF NOT EXISTS unique_link ON TABLE {} FIELDS in, out UNIQUE;",
+                        t
+                    );
+                    let _ = db.query(&idx_sql).await;
+                }
+
                 handle.manage(AppState { db: Arc::new(db) });
             });
             Ok(())
@@ -243,7 +348,10 @@ pub fn run() {
             create_relationship,
             fetch_all_relationships,
             delete_relationship,
-            update_relationship
+            save_entity_type,
+            fetch_entity_types,
+            delete_entity_type,
+            update_entity
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

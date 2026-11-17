@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { ref, onMounted, onUnmounted, watch } from 'vue';
-import cytoscape, { type Core, type StylesheetJson } from 'cytoscape';
+import cytoscape, { type Core, type Stylesheet } from 'cytoscape';
 import { invoke } from '@tauri-apps/api/core';
 import Icon from '../components/Icon.vue';
 import { useTheme } from '../composables/useTheme';
+import { useDb } from '../composables/useDb';
+
 
 interface RawEdge {
   id: string;
@@ -20,8 +22,9 @@ const loading = ref(false);
 const selectedElement = ref<any>(null);
 
 const { activeTheme } = useTheme();
+const { deleteEdge, deleteEntity, deletePerson } = useDb();
 
-function getStyles(): StylesheetJson {
+function getStyles(): Stylesheet[] {
   const isDark = activeTheme.value === 'dark';
   return [
     {
@@ -92,7 +95,6 @@ async function loadGraphData() {
       people = await invoke('fetch_all_people');
       try {
         edges = await invoke('fetch_all_relationships');
-        console.log('Fetched Edges from SurrealDB:', edges);
       } catch (err) {
         console.error('Error fetching relationships:', err);
         edges = [];
@@ -101,7 +103,6 @@ async function loadGraphData() {
 
     const cyElements: any[] = [];
 
-    // Add Entity Nodes
     entities.forEach((e) => {
       cyElements.push({
         data: {
@@ -114,7 +115,6 @@ async function loadGraphData() {
       });
     });
 
-    // Add Person Nodes
     people.forEach((p) => {
       cyElements.push({
         data: {
@@ -127,15 +127,15 @@ async function loadGraphData() {
       });
     });
 
-    // Add Graph Edges
     edges.forEach((edge, index) => {
       if (edge.in && edge.out) {
         cyElements.push({
           data: {
             id: edge.id || `edge_${index}`,
-            source: edge.in,  // From node record ID
-            target: edge.out, // To node record ID
+            source: edge.in,
+            target: edge.out,
             relation: edge.relation_type || 'LINKED',
+            isEdge: true,
           },
         });
       }
@@ -161,6 +161,33 @@ async function loadGraphData() {
     console.error('Failed to load Cytoscape graph data:', err);
   } finally {
     loading.value = false;
+  }
+}
+
+async function handleDeleteSelected() {
+  if (!selectedElement.value) return;
+  const item = selectedElement.value;
+  const isEdge = item.isEdge || item.relation;
+
+  const confirmMsg = isEdge
+    ? `Delete relationship edge ${item.id}?`
+    : `Delete ${item.type} "${item.label}" (${item.id})?`;
+
+  if (!confirm(confirmMsg)) return;
+
+  try {
+    if (isEdge) {
+      await deleteEdge(item.id);
+    } else if (item.type === 'Entity') {
+      await deleteEntity(item.id);
+    } else if (item.type === 'Person') {
+      await deletePerson(item.id);
+    }
+
+    selectedElement.value = null;
+    await loadGraphData();
+  } catch (err) {
+    alert(`Failed to delete item: ${err}`);
   }
 }
 
@@ -210,32 +237,53 @@ onUnmounted(() => {
     <div class="graph-main">
       <div ref="cyContainer" class="cy-container"></div>
 
-      <!-- Right Inspector Panel -->
-      <aside v-if="selectedElement" class="inspector-panel">
-        <div class="panel-header">
-          <h4>Node Details</h4>
-          <button class="close-btn" @click="selectedElement = null">×</button>
-        </div>
+      <!-- Floating Overlay Inspector Card -->
+      <transition name="fade">
+        <aside v-if="selectedElement" class="inspector-card">
+          <div class="card-header">
+            <div class="card-title">
+              <Icon :name="selectedElement.isEdge || selectedElement.relation ? 'relationships' : selectedElement.type === 'Person' ? 'people' : 'entities'" size="16" />
+              <h4>{{ selectedElement.isEdge || selectedElement.relation ? 'Edge Details' : 'Node Details' }}</h4>
+            </div>
+            <button class="close-btn" @click="selectedElement = null">×</button>
+          </div>
 
-        <div class="panel-body">
-          <div class="field">
-            <span class="label">ID:</span>
-            <code>{{ selectedElement.id }}</code>
+          <div class="card-body">
+            <div class="field">
+              <span class="label">Database ID</span>
+              <code>{{ selectedElement.id }}</code>
+            </div>
+
+            <div v-if="selectedElement.label" class="field">
+              <span class="label">Name</span>
+              <strong>{{ selectedElement.label }}</strong>
+            </div>
+
+            <div v-if="selectedElement.type" class="field">
+              <span class="label">Classification</span>
+              <span>{{ selectedElement.type }} ({{ selectedElement.subtype || selectedElement.role }})</span>
+            </div>
+
+            <div v-if="selectedElement.relation" class="field">
+              <span class="label">Relationship</span>
+              <span class="badge">{{ selectedElement.relation }}</span>
+            </div>
+
+            <div v-if="selectedElement.source && selectedElement.target" class="field">
+              <span class="label">Connected Nodes</span>
+              <div class="link-flow">
+                <code>{{ selectedElement.source }}</code> ➔ <code>{{ selectedElement.target }}</code>
+              </div>
+            </div>
           </div>
-          <div class="field">
-            <span class="label">Name / Label:</span>
-            <strong>{{ selectedElement.label }}</strong>
+
+          <div class="card-footer">
+            <button class="btn-delete" @click="handleDeleteSelected">
+              Delete {{ selectedElement.isEdge || selectedElement.relation ? 'Edge' : 'Node' }}
+            </button>
           </div>
-          <div v-if="selectedElement.type" class="field">
-            <span class="label">Type:</span>
-            <span>{{ selectedElement.type }} ({{ selectedElement.subtype || selectedElement.role }})</span>
-          </div>
-          <div v-if="selectedElement.relation" class="field">
-            <span class="label">Relationship:</span>
-            <span>{{ selectedElement.relation }}</span>
-          </div>
-        </div>
-      </aside>
+        </aside>
+      </transition>
     </div>
   </div>
 </template>
@@ -244,8 +292,11 @@ onUnmounted(() => {
 .graph-workspace {
   display: flex;
   flex-direction: column;
-  height: calc(100vh - 110px);
+  height: 100%;
+  width: 100%;
   gap: 0.75rem;
+  overflow: hidden;
+  box-sizing: border-box;
 }
 
 .graph-toolbar {
@@ -256,13 +307,22 @@ onUnmounted(() => {
   border: 1px solid var(--border-color);
   padding: 0.6rem 1rem;
   border-radius: 6px;
+  flex-shrink: 0;
 }
 
-.toolbar-group {
-  display: flex;
-  align-items: center;
-  gap: 0.75rem;
-  font-size: 0.9rem;
+.graph-main {
+  flex: 1;
+  min-height: 0; /* Prevents flex container from expanding past workspace parent */
+  position: relative;
+  overflow: hidden;
+  border-radius: 8px;
+  border: 1px solid var(--border-color);
+}
+
+.cy-container {
+  width: 100%;
+  height: 100%;
+  background: var(--bg-panel);
 }
 
 .btn-refresh {
@@ -302,33 +362,32 @@ onUnmounted(() => {
 .entity-dot { background: #3182ce; }
 .person-dot { background: #38a169; }
 
-.graph-main {
-  flex: 1;
-  display: flex;
-  position: relative;
-  gap: 0.75rem;
-}
-
-.cy-container {
-  flex: 1;
-  background: var(--bg-panel);
-  border: 1px solid var(--border-color);
-  border-radius: 8px;
-  height: 100%;
-}
-
-.inspector-panel {
-  width: 280px;
-  background: var(--bg-panel);
+/* Floating Overlay Inspector Card */
+.inspector-card {
+  position: absolute;
+  top: 1rem;
+  right: 1rem;
+  width: 300px;
+  max-height: calc(100% - 2rem);
+  background: rgba(26, 29, 36, 0.88);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
   border: 1px solid var(--border-color);
   border-radius: 8px;
   padding: 1rem;
   display: flex;
   flex-direction: column;
-  gap: 0.75rem;
+  gap: 0.85rem;
+  z-index: 20;
+  box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.4);
+  overflow-y: auto;
 }
 
-.panel-header {
+[data-theme="light"] .inspector-card {
+  background: rgba(255, 255, 255, 0.92);
+}
+
+.card-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -336,7 +395,14 @@ onUnmounted(() => {
   padding-bottom: 0.5rem;
 }
 
-.panel-header h4 {
+.card-title {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  color: var(--text-primary);
+}
+
+.card-title h4 {
   margin: 0;
   font-size: 0.95rem;
 }
@@ -347,12 +413,17 @@ onUnmounted(() => {
   color: var(--text-secondary);
   font-size: 1.2rem;
   cursor: pointer;
+  line-height: 1;
 }
 
-.panel-body {
+.close-btn:hover {
+  color: var(--text-primary);
+}
+
+.card-body {
   display: flex;
   flex-direction: column;
-  gap: 0.6rem;
+  gap: 0.65rem;
   font-size: 0.85rem;
 }
 
@@ -365,5 +436,55 @@ onUnmounted(() => {
 .field .label {
   color: var(--text-secondary);
   font-size: 0.75rem;
+}
+
+.badge {
+  background: var(--code-bg);
+  color: var(--code-text);
+  padding: 0.15rem 0.4rem;
+  border-radius: 4px;
+  font-size: 0.8rem;
+  display: inline-block;
+  width: fit-content;
+}
+
+.link-flow {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+  flex-wrap: wrap;
+}
+
+.card-footer {
+  border-top: 1px solid var(--border-color);
+  padding-top: 0.75rem;
+}
+
+.btn-delete {
+  width: 100%;
+  background: #e53e3e;
+  color: white;
+  border: none;
+  padding: 0.5rem;
+  border-radius: 6px;
+  font-weight: 600;
+  font-size: 0.85rem;
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+
+.btn-delete:hover {
+  background: #c53030;
+}
+
+.fade-enter-active,
+.fade-leave-active {
+  transition: opacity 0.2s ease, transform 0.2s ease;
+}
+
+.fade-enter-from,
+.fade-leave-to {
+  opacity: 0;
+  transform: translateY(-8px);
 }
 </style>

@@ -107,21 +107,41 @@ async fn create_relationship(
 ) -> Result<String, String> {
     let edge_table = relation_type.to_lowercase().replace(' ', "_");
 
-    // Direct record format in SurrealDB (e.g., RELATE entity:123 -> supplies_to -> entity:456)
+    // Convert string parameters to SurrealDB Record IDs (Thing) for exact edge matching
+    let check_sql = format!(
+        "SELECT type::string(id) AS id FROM {} WHERE in = type::thing($from) AND out = type::thing($to);",
+        edge_table
+    );
+
+    let mut check_res = state
+        .db
+        .query(&check_sql)
+        .bind(("from", from_id.clone()))
+        .bind(("to", to_id.clone()))
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let existing: Vec<RelationshipEdge> = check_res.take(0).unwrap_or_default();
+
+    if !existing.is_empty() {
+        return Err(format!(
+            "Duplicate Link Blocked: A '{}' relationship from '{}' to '{}' already exists.",
+            relation_type, from_id, to_id
+        ));
+    }
+
+    // Create edge if duplicate check passes
     let sql = format!(
         "RELATE {} -> {} -> {} SET relation_type = $rel;",
         from_id, edge_table, to_id
     );
 
-    let mut response = state
+    state
         .db
         .query(&sql)
         .bind(("rel", relation_type))
         .await
         .map_err(|e| e.to_string())?;
-
-    let created: Result<Option<RelationshipEdge>, _> = response.take(0);
-    println!(" [Rust] Created Edge: {:?}", created);
 
     Ok("Relationship created successfully".into())
 }
@@ -130,7 +150,6 @@ async fn create_relationship(
 async fn fetch_all_relationships(
     state: State<'_, AppState>,
 ) -> Result<Vec<RelationshipEdge>, String> {
-    // Separate queries so SurrealDB executes statement indices cleanly
     let sql = "
         SELECT type::string(id) AS id, type::string(in) AS in, type::string(out) AS out, relation_type FROM works_at;
         SELECT type::string(id) AS id, type::string(in) AS in, type::string(out) AS out, relation_type FROM supplies_to;
@@ -143,18 +162,54 @@ async fn fetch_all_relationships(
     let mut response = state.db.query(sql).await.map_err(|e| e.to_string())?;
     let mut all_edges = Vec::new();
 
-    // Iterate through all 6 statement results and merge them into one array
     for i in 0..6 {
         if let Ok(edges) = response.take::<Vec<RelationshipEdge>>(i) {
             all_edges.extend(edges);
         }
     }
 
-    println!(
-        " [Rust] Total fetched {} relationship edges",
-        all_edges.len()
-    );
     Ok(all_edges)
+}
+
+#[tauri::command]
+async fn delete_relationship(
+    state: State<'_, AppState>,
+    edge_id: String,
+) -> Result<String, String> {
+    let sql = format!("DELETE {};", edge_id);
+    state.db.query(&sql).await.map_err(|e| e.to_string())?;
+    Ok("Relationship deleted successfully".into())
+}
+
+#[tauri::command]
+async fn delete_entity(state: State<'_, AppState>, id: String) -> Result<String, String> {
+    let sql = format!("DELETE {};", id);
+    state.db.query(&sql).await.map_err(|e| e.to_string())?;
+    Ok("Entity deleted successfully".into())
+}
+
+#[tauri::command]
+async fn delete_person(state: State<'_, AppState>, id: String) -> Result<String, String> {
+    let sql = format!("DELETE {};", id);
+    state.db.query(&sql).await.map_err(|e| e.to_string())?;
+    Ok("Person deleted successfully".into())
+}
+
+#[tauri::command]
+async fn update_relationship(
+    state: State<'_, AppState>,
+    edge_id: String,
+    relation_type: String,
+) -> Result<String, String> {
+    let sql = format!("UPDATE {} SET relation_type = $rel;", edge_id);
+    state
+        .db
+        .query(&sql)
+        .bind(("rel", relation_type))
+        .await
+        .map_err(|e| e.to_string())?;
+
+    Ok("Relationship updated successfully".into())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -181,10 +236,14 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             create_entity,
             fetch_all_entities,
+            delete_entity,
             create_person,
             fetch_all_people,
+            delete_person,
             create_relationship,
-            fetch_all_relationships
+            fetch_all_relationships,
+            delete_relationship,
+            update_relationship
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

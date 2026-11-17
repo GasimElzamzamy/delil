@@ -6,7 +6,6 @@ import Icon from '../components/Icon.vue';
 import { useTheme } from '../composables/useTheme';
 import { useDb } from '../composables/useDb';
 
-
 interface RawEdge {
   id: string;
   in: string;
@@ -22,7 +21,7 @@ const loading = ref(false);
 const selectedElement = ref<any>(null);
 
 const { activeTheme } = useTheme();
-const { deleteEdge, deleteEntity, deletePerson } = useDb();
+const { deleteEdge, deleteEntity, deletePerson, entityTypes, loadEntityTypes } = useDb();
 
 function getStyles(): Stylesheet[] {
   const isDark = activeTheme.value === 'dark';
@@ -38,20 +37,6 @@ function getStyles(): Stylesheet[] {
         'background-color': '#3182ce',
         'width': 28,
         'height': 28,
-      },
-    },
-    {
-      selector: 'node[type = "Entity"]',
-      style: {
-        'background-color': '#3182ce',
-        'shape': 'ellipse',
-      },
-    },
-    {
-      selector: 'node[type = "Person"]',
-      style: {
-        'background-color': '#38a169',
-        'shape': 'rectangle',
       },
     },
     {
@@ -90,6 +75,8 @@ async function loadGraphData() {
     let people: any[] = [];
     let edges: RawEdge[] = [];
 
+    await loadEntityTypes();
+
     if (isTauri) {
       entities = await invoke('fetch_all_entities');
       people = await invoke('fetch_all_people');
@@ -101,9 +88,11 @@ async function loadGraphData() {
       }
     }
 
+    const typeSchemaMap = new Map(entityTypes.value.map(t => [t.name, t]));
     const cyElements: any[] = [];
 
     entities.forEach((e) => {
+      const schema = typeSchemaMap.get(e.entity_type);
       cyElements.push({
         data: {
           id: e.id,
@@ -111,6 +100,8 @@ async function loadGraphData() {
           type: 'Entity',
           subtype: e.entity_type,
           location: e.location || 'N/A',
+          color: schema?.color || '#3182ce',
+          shape: schema?.shape || 'ellipse',
         },
       });
     });
@@ -123,6 +114,8 @@ async function loadGraphData() {
           type: 'Person',
           role: p.role,
           email: p.email || 'N/A',
+          color: '#38a169',
+          shape: 'rectangle',
         },
       });
     });
@@ -146,7 +139,45 @@ async function loadGraphData() {
     cy = cytoscape({
       container: cyContainer.value,
       elements: cyElements,
-      style: getStyles(),
+      style: [
+        {
+          selector: 'node',
+          style: {
+            'label': 'data(label)',
+            'color': activeTheme.value === 'dark' ? '#e2e8f0' : '#1a202c',
+            'font-size': '11px',
+            'text-valign': 'bottom',
+            'text-margin-y': 5,
+            'background-color': 'data(color)',
+            'shape': 'data(shape)' as any,
+            'width': 28,
+            'height': 28,
+          },
+        },
+        {
+          selector: 'edge',
+          style: {
+            'width': 2,
+            'line-color': activeTheme.value === 'dark' ? '#4a5568' : '#cbd5e0',
+            'target-arrow-color': activeTheme.value === 'dark' ? '#4a5568' : '#cbd5e0',
+            'target-arrow-shape': 'triangle',
+            'curve-style': 'bezier',
+            'label': 'data(relation)',
+            'font-size': '9px',
+            'color': activeTheme.value === 'dark' ? '#a0aec0' : '#718096',
+            'text-rotation': 'autorotate',
+          },
+        },
+        {
+          selector: ':selected',
+          style: {
+            'border-width': 3,
+            'border-color': '#e53e3e',
+            'line-color': '#e53e3e',
+            'target-arrow-color': '#e53e3e',
+          },
+        },
+      ],
       layout: { name: layoutType.value, animate: true },
     });
 
@@ -229,8 +260,8 @@ onUnmounted(() => {
       </div>
 
       <div class="legend">
-        <span class="legend-item"><span class="dot entity-dot"></span> Entity (Blue)</span>
-        <span class="legend-item"><span class="dot person-dot"></span> Person (Green)</span>
+        <span class="legend-item"><span class="dot entity-dot"></span> Dynamic Entities</span>
+        <span class="legend-item"><span class="dot person-dot"></span> People</span>
       </div>
     </div>
 
@@ -242,7 +273,8 @@ onUnmounted(() => {
         <aside v-if="selectedElement" class="inspector-card">
           <div class="card-header">
             <div class="card-title">
-              <Icon :name="selectedElement.isEdge || selectedElement.relation ? 'relationships' : selectedElement.type === 'Person' ? 'people' : 'entities'" size="16" />
+              <Icon :name="selectedElement.isEdge || selectedElement.relation ? 'relationships' : 'entities'"
+                size="16" />
               <h4>{{ selectedElement.isEdge || selectedElement.relation ? 'Edge Details' : 'Node Details' }}</h4>
             </div>
             <button class="close-btn" @click="selectedElement = null">×</button>
@@ -259,9 +291,9 @@ onUnmounted(() => {
               <strong>{{ selectedElement.label }}</strong>
             </div>
 
-            <div v-if="selectedElement.type" class="field">
-              <span class="label">Classification</span>
-              <span>{{ selectedElement.type }} ({{ selectedElement.subtype || selectedElement.role }})</span>
+            <div v-if="selectedElement.subtype" class="field">
+              <span class="label">Entity Type</span>
+              <span class="badge">{{ selectedElement.subtype }}</span>
             </div>
 
             <div v-if="selectedElement.relation" class="field">
@@ -270,10 +302,8 @@ onUnmounted(() => {
             </div>
 
             <div v-if="selectedElement.source && selectedElement.target" class="field">
-              <span class="label">Connected Nodes</span>
-              <div class="link-flow">
-                <code>{{ selectedElement.source }}</code> ➔ <code>{{ selectedElement.target }}</code>
-              </div>
+              <span class="label">Link Flow</span>
+              <code>{{ selectedElement.source }}</code> ➔ <code>{{ selectedElement.target }}</code>
             </div>
           </div>
 
@@ -310,19 +340,11 @@ onUnmounted(() => {
   flex-shrink: 0;
 }
 
-.graph-main {
-  flex: 1;
-  min-height: 0; /* Prevents flex container from expanding past workspace parent */
-  position: relative;
-  overflow: hidden;
-  border-radius: 8px;
-  border: 1px solid var(--border-color);
-}
-
-.cy-container {
-  width: 100%;
-  height: 100%;
-  background: var(--bg-panel);
+.toolbar-group {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  font-size: 0.9rem;
 }
 
 .btn-refresh {
@@ -359,8 +381,28 @@ onUnmounted(() => {
   border-radius: 50%;
 }
 
-.entity-dot { background: #3182ce; }
-.person-dot { background: #38a169; }
+.entity-dot {
+  background: #3182ce;
+}
+
+.person-dot {
+  background: #38a169;
+}
+
+.graph-main {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  overflow: hidden;
+  border-radius: 8px;
+  border: 1px solid var(--border-color);
+}
+
+.cy-container {
+  width: 100%;
+  height: 100%;
+  background: var(--bg-panel);
+}
 
 /* Floating Overlay Inspector Card */
 .inspector-card {
@@ -446,13 +488,6 @@ onUnmounted(() => {
   font-size: 0.8rem;
   display: inline-block;
   width: fit-content;
-}
-
-.link-flow {
-  display: flex;
-  align-items: center;
-  gap: 0.3rem;
-  flex-wrap: wrap;
 }
 
 .card-footer {

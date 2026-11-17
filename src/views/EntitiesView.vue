@@ -1,0 +1,411 @@
+<script setup lang="ts">
+import { ref, computed, watch, onMounted } from 'vue';
+import { useDb, type EntityNode } from '../composables/useDb';
+
+const {
+    entities,
+    entityTypes,
+    loadEntities,
+    loadEntityTypes,
+    addEntity,
+    updateEntity,
+    deleteEntity,
+} = useDb();
+
+const entityViewMode = ref<'list' | 'form'>('list');
+const editingEntityId = ref<string | null>(null);
+const entityName = ref('');
+const entityType = ref('');
+const dynamicAttributes = ref<Record<string, any>>({});
+
+// Active schema matching the selected category
+const activeTypeSchema = computed(() => {
+    return entityTypes.value.find((t) => t.name === entityType.value);
+});
+
+// Clear attributes when category changes
+watch(entityType, () => {
+    dynamicAttributes.value = {};
+});
+
+function openCreateForm() {
+    editingEntityId.value = null;
+    entityName.value = '';
+    entityType.value = '';
+    dynamicAttributes.value = {};
+    entityViewMode.value = 'form';
+}
+
+function openEditForm(item: EntityNode) {
+    editingEntityId.value = item.id || null;
+    entityName.value = item.name;
+    entityType.value = item.entity_type;
+    dynamicAttributes.value = item.attributes ? { ...item.attributes } : {};
+    entityViewMode.value = 'form';
+}
+
+async function handleSubmit() {
+    if (!entityName.value || !entityType.value) return;
+
+    if (activeTypeSchema.value) {
+        for (const field of activeTypeSchema.value.fields) {
+            if (field.required && !dynamicAttributes.value[field.key]) {
+                alert(`Required field missing: "${field.label}" is mandatory.`);
+                return;
+            }
+        }
+    }
+
+    try {
+        if (editingEntityId.value) {
+            await updateEntity(editingEntityId.value, entityName.value, entityType.value, dynamicAttributes.value);
+        } else {
+            await addEntity(entityName.value, entityType.value, undefined, dynamicAttributes.value);
+        }
+        entityViewMode.value = 'list';
+    } catch (err) {
+        alert(`Failed to save Entity: ${err}`);
+    }
+}
+
+async function handleDelete(id: string) {
+    if (confirm(`Are you sure you want to delete entity ${id}?`)) {
+        try {
+            await deleteEntity(id);
+        } catch (err) {
+            alert(`Failed to delete entity: ${err}`);
+        }
+    }
+}
+
+onMounted(() => {
+    loadEntities();
+    loadEntityTypes();
+});
+</script>
+
+<template>
+    <section class="panel">
+        <div class="panel-header-action">
+            <div>
+                <h3>Entities Directory</h3>
+                <p>Manage node instances and their schema-defined attributes.</p>
+            </div>
+            <button v-if="entityViewMode === 'list'" class="btn-primary" @click="openCreateForm">+ Create
+                Entity</button>
+            <button v-else class="btn-secondary" @click="entityViewMode = 'list'">Back to List</button>
+        </div>
+
+        <!-- VIEW MODE 1: ENTITIES CARD DIRECTORY -->
+        <div v-if="entityViewMode === 'list'" class="entities-grid">
+            <div v-for="item in entities" :key="item.id" class="entity-card">
+                <div class="card-main-info">
+                    <code>{{ item.id }}</code>
+                    <h4>{{ item.name }}</h4>
+                    <span class="badge">{{ item.entity_type }}</span>
+                </div>
+
+                <div v-if="item.attributes && Object.keys(item.attributes).length > 0" class="attr-box">
+                    <div v-for="(v, k) in item.attributes" :key="k" class="attr-row">
+                        <span class="attr-key">{{ k }}:</span>
+                        <span class="attr-val">{{ v }}</span>
+                    </div>
+                </div>
+
+                <div class="card-actions">
+                    <button class="btn-secondary-sm" @click="openEditForm(item)">Edit</button>
+                    <button class="btn-danger-sm" @click="handleDelete(item.id!)">Delete</button>
+                </div>
+            </div>
+        </div>
+
+        <!-- VIEW MODE 2: STRICT SCHEMA FORM -->
+        <form v-else @submit.prevent="handleSubmit" class="form">
+            <h4>{{ editingEntityId ? 'Edit Entity Node' : 'Create Entity Node' }}</h4>
+
+            <div class="field-group">
+                <label>Entity Name *</label>
+                <input v-model="entityName" placeholder="Entity Name (e.g. Kocaeli University)" required />
+            </div>
+
+            <div class="field-group">
+                <label>Entity Category / Type *</label>
+                <select v-model="entityType" required :disabled="!!editingEntityId">
+                    <option value="" disabled>Select Entity Category</option>
+                    <option v-for="t in entityTypes" :key="t.id" :value="t.name">
+                        {{ t.label }} ({{ t.name }})
+                    </option>
+                </select>
+            </div>
+
+            <!-- Schema-Defined Fields Only -->
+            <div v-if="activeTypeSchema && activeTypeSchema.fields.length > 0" class="dynamic-schema-box">
+                <h4>{{ activeTypeSchema.label }} Properties</h4>
+
+                <div v-for="field in activeTypeSchema.fields" :key="field.key" class="dynamic-field">
+                    <label>{{ field.label }} {{ field.required ? '*' : '(Optional)' }}</label>
+
+                    <input v-if="field.field_type === 'text'" v-model="dynamicAttributes[field.key]"
+                        :placeholder="field.label" :required="field.required" />
+
+                    <input v-else-if="field.field_type === 'number'" type="number"
+                        v-model.number="dynamicAttributes[field.key]" :placeholder="field.label"
+                        :required="field.required" />
+
+                    <select v-else-if="field.field_type === 'select'" v-model="dynamicAttributes[field.key]"
+                        :required="field.required">
+                        <option value="" disabled>Select {{ field.label }}</option>
+                        <option v-for="opt in field.options" :key="opt" :value="opt">{{ opt }}</option>
+                    </select>
+                </div>
+            </div>
+
+            <div class="form-actions">
+                <button type="submit" class="btn-primary">Save Entity Node</button>
+                <button type="button" class="btn-secondary" @click="entityViewMode = 'list'">Cancel</button>
+            </div>
+        </form>
+    </section>
+</template>
+
+<style scoped>
+.panel {
+    background: var(--bg-panel);
+    border: 1px solid var(--border-color);
+    border-radius: 8px;
+    padding: 1.5rem;
+    width: 100%;
+    max-width: 900px;
+    box-sizing: border-box;
+    overflow-y: auto;
+}
+
+.panel-header-action {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 1.25rem;
+    padding-bottom: 1rem;
+    border-bottom: 1px solid var(--border-color);
+}
+
+.panel-header-action h3 {
+    margin: 0;
+    font-size: 1.1rem;
+    color: var(--text-primary);
+}
+
+.panel-header-action p {
+    margin: 0.2rem 0 0;
+    font-size: 0.85rem;
+    color: var(--text-secondary);
+}
+
+.entities-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+    gap: 1rem;
+}
+
+.entity-card {
+    background: var(--bg-main);
+    border: 1px solid var(--border-color);
+    border-radius: 8px;
+    padding: 1rem;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 0.75rem;
+}
+
+.card-main-info {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+}
+
+.card-main-info h4 {
+    margin: 0;
+    font-size: 1rem;
+    color: var(--text-primary);
+}
+
+code {
+    background: var(--code-bg);
+    color: var(--code-text);
+    padding: 0.15rem 0.4rem;
+    border-radius: 4px;
+    font-family: monospace;
+    font-size: 0.75rem;
+    width: fit-content;
+}
+
+.badge {
+    background: var(--code-bg);
+    color: var(--accent-color);
+    padding: 0.15rem 0.45rem;
+    border-radius: 4px;
+    font-size: 0.75rem;
+    font-weight: 600;
+    width: fit-content;
+}
+
+.attr-box {
+    background: var(--bg-panel);
+    border: 1px solid var(--border-color);
+    border-radius: 6px;
+    padding: 0.6rem;
+    font-size: 0.8rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.3rem;
+}
+
+.attr-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+}
+
+.attr-key {
+    color: var(--text-secondary);
+    font-weight: 500;
+}
+
+.attr-val {
+    color: var(--text-primary);
+    font-weight: 600;
+}
+
+.card-actions {
+    display: flex;
+    gap: 0.5rem;
+    border-top: 1px solid var(--border-color);
+    padding-top: 0.65rem;
+}
+
+/* Form Styles */
+.form {
+    display: flex;
+    flex-direction: column;
+    gap: 1.1rem;
+}
+
+.form h4 {
+    margin: 0;
+    font-size: 1rem;
+    color: var(--text-primary);
+}
+
+.field-group {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+}
+
+.field-group label,
+.dynamic-field label {
+    font-size: 0.85rem;
+    color: var(--text-secondary);
+}
+
+.field-group input,
+.field-group select,
+.dynamic-field input,
+.dynamic-field select {
+    width: 100%;
+    background-color: var(--bg-input);
+    color: var(--text-primary);
+    border: 1px solid var(--border-color);
+    border-radius: 6px;
+    padding: 0.65rem 0.85rem;
+    font-size: 0.9rem;
+    box-sizing: border-box;
+}
+
+.field-group input:focus,
+.field-group select:focus,
+.dynamic-field input:focus,
+.dynamic-field select:focus {
+    outline: none;
+    border-color: var(--accent-color);
+}
+
+.dynamic-schema-box {
+    background: var(--bg-main);
+    border: 1px solid var(--border-color);
+    border-radius: 6px;
+    padding: 1rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.85rem;
+}
+
+.dynamic-schema-box h4 {
+    margin: 0;
+    font-size: 0.85rem;
+    color: var(--accent-color);
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+}
+
+.dynamic-field {
+    display: flex;
+    flex-direction: column;
+    gap: 0.3rem;
+}
+
+.form-actions {
+    display: flex;
+    gap: 0.75rem;
+    margin-top: 0.5rem;
+}
+
+.btn-primary {
+    background: var(--accent-color);
+    color: #fff;
+    border: none;
+    padding: 0.65rem 1.2rem;
+    border-radius: 6px;
+    cursor: pointer;
+    font-weight: 600;
+    transition: background 0.15s ease;
+}
+
+.btn-primary:hover {
+    background: var(--accent-hover);
+}
+
+.btn-secondary {
+    background: var(--bg-header);
+    border: 1px solid var(--border-color);
+    color: var(--text-primary);
+    padding: 0.65rem 1rem;
+    border-radius: 6px;
+    cursor: pointer;
+}
+
+.btn-secondary-sm {
+    background: var(--bg-header);
+    border: 1px solid var(--border-color);
+    color: var(--text-primary);
+    padding: 0.35rem 0.75rem;
+    border-radius: 4px;
+    cursor: pointer;
+    font-size: 0.8rem;
+}
+
+.btn-danger-sm {
+    background: #e53e3e;
+    color: #fff;
+    border: none;
+    padding: 0.35rem 0.75rem;
+    border-radius: 4px;
+    cursor: pointer;
+    font-size: 0.8rem;
+}
+
+.btn-danger-sm:hover {
+    background: #c53030;
+}
+</style>

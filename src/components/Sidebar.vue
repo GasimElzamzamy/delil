@@ -2,7 +2,7 @@
 import { ref } from 'vue';
 import Icon from './Icon.vue';
 
-export type TabType = 'dashboard' | 'map' | 'entities' | 'people' | 'relationships' | 'settings';
+export type TabType = 'dashboard' | 'map' | 'entities' | 'relationships' | 'settings';
 
 defineProps<{
   activeTab: TabType;
@@ -22,7 +22,11 @@ const isCollapsed = ref(false);
         <Icon name="brand" size="20" class="brand-logo" />
         <span class="brand-name">Delil</span>
       </div>
-      <button class="toggle-btn" @click="isCollapsed = !isCollapsed">
+      <button 
+        class="toggle-btn" 
+        @click="isCollapsed = !isCollapsed"
+        :title="isCollapsed ? 'Expand Sidebar' : 'Collapse Sidebar'"
+      >
         <Icon :name="isCollapsed ? 'chevron-right' : 'chevron-left'" size="16" />
       </button>
     </div>
@@ -31,6 +35,7 @@ const isCollapsed = ref(false);
       <button 
         :class="['nav-item', { active: activeTab === 'dashboard' }]" 
         @click="emit('select-tab', 'dashboard')"
+        :title="isCollapsed ? 'Dashboard' : ''"
       >
         <Icon name="dashboard" size="18" />
         <span v-if="!isCollapsed" class="label">Dashboard</span>
@@ -39,34 +44,25 @@ const isCollapsed = ref(false);
       <button 
         :class="['nav-item', { active: activeTab === 'map' }]" 
         @click="emit('select-tab', 'map')"
+        :title="isCollapsed ? 'Network Map' : ''"
       >
         <Icon name="map" size="18" />
         <span v-if="!isCollapsed" class="label">Network Map</span>
       </button>
 
-      <div class="nav-divider" v-if="!isCollapsed">DIRECTORY</div>
-
       <button 
         :class="['nav-item', { active: activeTab === 'entities' }]" 
         @click="emit('select-tab', 'entities')"
+        :title="isCollapsed ? 'Entities' : ''"
       >
         <Icon name="entities" size="18" />
         <span v-if="!isCollapsed" class="label">Entities</span>
       </button>
 
       <button 
-        :class="['nav-item', { active: activeTab === 'people' }]" 
-        @click="emit('select-tab', 'people')"
-      >
-        <Icon name="people" size="18" />
-        <span v-if="!isCollapsed" class="label">People</span>
-      </button>
-
-      <div class="nav-divider" v-if="!isCollapsed">GRAPH</div>
-
-      <button 
         :class="['nav-item', { active: activeTab === 'relationships' }]" 
         @click="emit('select-tab', 'relationships')"
+        :title="isCollapsed ? 'Relationships' : ''"
       >
         <Icon name="relationships" size="18" />
         <span v-if="!isCollapsed" class="label">Relationships</span>
@@ -77,6 +73,7 @@ const isCollapsed = ref(false);
       <button 
         :class="['nav-item', { active: activeTab === 'settings' }]" 
         @click="emit('select-tab', 'settings')"
+        :title="isCollapsed ? 'Settings' : ''"
       >
         <Icon name="settings" size="18" />
         <span v-if="!isCollapsed" class="label">Settings</span>
@@ -107,6 +104,13 @@ const isCollapsed = ref(false);
   justify-content: space-between;
   padding: 1rem;
   border-bottom: 1px solid var(--border-color);
+  min-height: 57px;
+  box-sizing: border-box;
+}
+
+.sidebar.collapsed .sidebar-header {
+  justify-content: center;
+  padding: 1rem 0;
 }
 
 .brand {
@@ -144,14 +148,6 @@ const isCollapsed = ref(false);
   gap: 0.3rem;
   padding: 0.75rem 0.5rem;
   flex: 1;
-}
-
-.nav-divider {
-  font-size: 0.65rem;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  color: var(--text-secondary);
-  padding: 0.75rem 0.75rem 0.25rem;
 }
 
 .nav-item {

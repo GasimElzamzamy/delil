@@ -4,90 +4,42 @@ import { useDb } from './composables/useDb';
 import Sidebar, { type TabType } from './components/Sidebar.vue';
 import DashboardView from './views/DashboardView.vue';
 import NetworkMapView from './views/NetworkMapView.vue';
+import EntitiesView from './views/EntitiesView.vue';
 import SettingsView from './views/SettingsView.vue';
-import { useSchemaRegistry } from './composables/useSchemaRegistry';
 
-const { validateLink } = useSchemaRegistry();
-
-const { 
-  entities, 
-  people, 
-  relationships, 
-  loadEntities, 
-  loadPeople, 
-  loadRelationships, 
-  addEntity, 
-  addPerson, 
-  linkNodes, 
-  deleteEdge 
+const {
+  entities,
+  people,
+  relationships,
+  loadEntities,
+  loadPeople,
+  loadRelationships,
+  loadEntityTypes,
+  linkNodes,
+  deleteEdge,
 } = useDb();
 
 const activeTab = ref<TabType>('dashboard');
 
-// Entity Form State
-const entityName = ref('');
-const entityType = ref('Company');
-const entityLocation = ref('');
-
-// Person Form State
-const personName = ref('');
-const personRole = ref('');
-const personEmail = ref('');
-
-// Relationship Form State
+// Relationship Form state
 const fromNodeId = ref('');
 const toNodeId = ref('');
 const relationType = ref('WORKS_AT');
 
-async function handleDeleteEdge(edgeId: string) {
-  if (confirm(`Are you sure you want to delete edge ${edgeId}?`)) {
-    try {
-      await deleteEdge(edgeId);
-    } catch (err) {
-      alert(`Failed to delete edge: ${err}`);
-    }
-  }
-}
-
-async function handleEntitySubmit() {
-  if (!entityName.value) return;
-  await addEntity(entityName.value, entityType.value, entityLocation.value);
-  entityName.value = '';
-  entityLocation.value = '';
-}
-
-async function handlePersonSubmit() {
-  if (!personName.value) return;
-  await addPerson(personName.value, personRole.value, personEmail.value);
-  personName.value = '';
-  personRole.value = '';
-  personEmail.value = '';
-}
-
 async function handleRelationshipSubmit() {
   if (!fromNodeId.value || !toNodeId.value) return;
-
-  // Determine source & target node types
-  const sourceEntity = entities.value.find((e) => e.id === fromNodeId.value);
-  const sourcePerson = people.value.find((p) => p.id === fromNodeId.value);
-  const sourceType = sourceEntity ? sourceEntity.entity_type : sourcePerson ? 'Person' : '';
-
-  const targetEntity = entities.value.find((e) => e.id === toNodeId.value);
-  const targetPerson = people.value.find((p) => p.id === toNodeId.value);
-  const targetType = targetEntity ? targetEntity.entity_type : targetPerson ? 'Person' : '';
-
-  // Validate relationship rule
-  const validation = validateLink(sourceType, targetType, relationType.value);
-  if (!validation.valid) {
-    alert(`Relationship Rejected: ${validation.reason}`);
-    return;
-  }
-
   try {
     await linkNodes(fromNodeId.value, toNodeId.value, relationType.value);
-    alert(`Graph edge successfully created: ${fromNodeId.value} ➔ [${relationType.value}] ➔ ${toNodeId.value}`);
-  } catch (err) {
-    alert(`Failed to save edge: ${err}`);
+    fromNodeId.value = '';
+    toNodeId.value = '';
+  } catch (err: any) {
+    alert(err);
+  }
+}
+
+async function handleDeleteEdge(id: string) {
+  if (confirm(`Delete edge ${id}?`)) {
+    await deleteEdge(id);
   }
 }
 
@@ -95,6 +47,7 @@ onMounted(() => {
   loadEntities();
   loadPeople();
   loadRelationships();
+  loadEntityTypes();
 });
 </script>
 
@@ -108,120 +61,78 @@ onMounted(() => {
       </header>
 
       <div class="workspace-content">
-        <!-- DASHBOARD VIEW -->
-        <DashboardView 
-          v-if="activeTab === 'dashboard'" 
-          :entity-count="entities.length" 
-          :people-count="people.length"
-          @navigate="(tab) => activeTab = tab as TabType"
-        />
+        <DashboardView v-if="activeTab === 'dashboard'" :entity-count="entities.length" :people-count="people.length"
+          @navigate="(tab) => activeTab = tab as TabType" />
 
-        <!-- NETWORK MAP VIEW -->
         <NetworkMapView v-if="activeTab === 'map'" />
-
-        <!-- ENTITIES DIRECTORY -->
-        <section v-if="activeTab === 'entities'" class="panel">
-          <h3>Add Organization Node</h3>
-          <form @submit.prevent="handleEntitySubmit" class="form">
-            <input v-model="entityName" placeholder="Entity Name (e.g. Kocaeli University)" required />
-            <select v-model="entityType">
-              <option value="Government">Government Agency</option>
-              <option value="University">University</option>
-              <option value="Company">Private Company</option>
-              <option value="NGO">NGO</option>
-              <option value="ResearchCenter">Research Center</option>
-            </select>
-            <input v-model="entityLocation" placeholder="Location (e.g. Izmit / Kocaeli)" />
-            <button type="submit">Save Entity</button>
-          </form>
-
-          <div class="list">
-            <h4>Entities ({{ entities.length }})</h4>
-            <ul>
-              <li v-for="item in entities" :key="item.id">
-                <code>{{ item.id }}</code> | <strong>{{ item.name }}</strong> ({{ item.entity_type }})
-              </li>
-            </ul>
-          </div>
-        </section>
-
-        <!-- PEOPLE DIRECTORY -->
-        <section v-if="activeTab === 'people'" class="panel">
-          <h3>Add Person Node</h3>
-          <form @submit.prevent="handlePersonSubmit" class="form">
-            <input v-model="personName" placeholder="Full Name" required />
-            <input v-model="personRole" placeholder="Role / Position (e.g. Procurement Lead)" required />
-            <input v-model="personEmail" placeholder="Email Address" />
-            <button type="submit">Save Person</button>
-          </form>
-
-          <div class="list">
-            <h4>People ({{ people.length }})</h4>
-            <ul>
-              <li v-for="person in people" :key="person.id">
-                <code>{{ person.id }}</code> | <strong>{{ person.name }}</strong> - {{ person.role }}
-              </li>
-            </ul>
-          </div>
-        </section>
+        <EntitiesView v-if="activeTab === 'entities'" />
+        <SettingsView v-if="activeTab === 'settings'" />
 
         <!-- RELATIONSHIPS PANEL -->
         <section v-if="activeTab === 'relationships'" class="panel">
-          <h3>Connect Nodes (Graph Edge)</h3>
+          <div class="panel-header">
+            <h3>Connect Nodes (Graph Edge)</h3>
+            <p>Create directed links between database entities.</p>
+          </div>
+
           <form @submit.prevent="handleRelationshipSubmit" class="form">
-            <label>Source Node (From):</label>
-            <select v-model="fromNodeId" required>
-              <option value="" disabled>Select Source</option>
-              <optgroup label="Entities">
-                <option v-for="e in entities" :key="e.id" :value="e.id">{{ e.name }} ({{ e.id }})</option>
-              </optgroup>
-              <optgroup label="People">
-                <option v-for="p in people" :key="p.id" :value="p.id">{{ p.name }} ({{ p.id }})</option>
-              </optgroup>
-            </select>
+            <div class="form-field">
+              <label>Source Node (From):</label>
+              <select v-model="fromNodeId" required>
+                <option value="" disabled>Select Source</option>
+                <optgroup label="Entities">
+                  <option v-for="e in entities" :key="e.id" :value="e.id">{{ e.name }} ({{ e.id }})</option>
+                </optgroup>
+                <optgroup label="People">
+                  <option v-for="p in people" :key="p.id" :value="p.id">{{ p.name }} ({{ p.id }})</option>
+                </optgroup>
+              </select>
+            </div>
 
-            <label>Relationship Type:</label>
-            <select v-model="relationType">
-              <option value="WORKS_AT">WORKS_AT (Person -> Entity)</option>
-              <option value="SUPPLIES_TO">SUPPLIES_TO (Entity -> Entity)</option>
-              <option value="REGULATES">REGULATES (Gov -> Entity)</option>
-              <option value="PARTNERS_WITH">PARTNERS_WITH (Entity -> Entity)</option>
-              <option value="FUNDED_BY">FUNDED_BY (Entity -> Entity)</option>
-              <option value="INTRODUCED_BY">INTRODUCED_BY (Person -> Person)</option>
-            </select>
+            <div class="form-field">
+              <label>Relationship Type:</label>
+              <select v-model="relationType">
+                <option value="WORKS_AT">WORKS_AT (Person -> Entity)</option>
+                <option value="SUPPLIES_TO">SUPPLIES_TO (Entity -> Entity)</option>
+                <option value="REGULATES">REGULATES (Gov -> Entity)</option>
+                <option value="PARTNERS_WITH">PARTNERS_WITH (Entity -> Entity)</option>
+                <option value="FUNDED_BY">FUNDED_BY (Entity -> Entity)</option>
+                <option value="INTRODUCED_BY">INTRODUCED_BY (Person -> Person)</option>
+              </select>
+            </div>
 
-            <label>Target Node (To):</label>
-            <select v-model="toNodeId" required>
-              <option value="" disabled>Select Target</option>
-              <optgroup label="Entities">
-                <option v-for="e in entities" :key="e.id" :value="e.id">{{ e.name }} ({{ e.id }})</option>
-              </optgroup>
-              <optgroup label="People">
-                <option v-for="p in people" :key="p.id" :value="p.id">{{ p.name }} ({{ p.id }})</option>
-              </optgroup>
-            </select>
+            <div class="form-field">
+              <label>Target Node (To):</label>
+              <select v-model="toNodeId" required>
+                <option value="" disabled>Select Target</option>
+                <optgroup label="Entities">
+                  <option v-for="e in entities" :key="e.id" :value="e.id">{{ e.name }} ({{ e.id }})</option>
+                </optgroup>
+                <optgroup label="People">
+                  <option v-for="p in people" :key="p.id" :value="p.id">{{ p.name }} ({{ p.id }})</option>
+                </optgroup>
+              </select>
+            </div>
 
-            <button type="submit">Create Graph Link</button>
+            <button type="submit" class="btn-primary">Create Graph Link</button>
           </form>
 
-          <!-- Active Edges List -->
-          <div class="list">
+          <div class="edges-list">
             <h4>Existing Graph Edges ({{ relationships.length }})</h4>
-            <ul>
-              <li v-for="rel in relationships" :key="rel.id" class="edge-item">
-                <div>
+            <div class="list-container">
+              <div v-for="rel in relationships" :key="rel.id" class="edge-item">
+                <div class="edge-info">
                   <code>{{ rel.id }}</code>
-                  <div>
-                    <strong>{{ rel.in }}</strong> ➔ <span class="badge">{{ rel.relation_type }}</span> ➔ <strong>{{ rel.out }}</strong>
+                  <div class="edge-flow">
+                    <strong>{{ rel.in }}</strong> ➔ <span class="badge">{{ rel.relation_type }}</span> ➔ <strong>{{
+                      rel.out }}</strong>
                   </div>
                 </div>
-                <button class="btn-danger" @click="handleDeleteEdge(rel.id!)">Delete</button>
-              </li>
-            </ul>
+                <button class="btn-danger-sm" @click="handleDeleteEdge(rel.id!)">Delete</button>
+              </div>
+            </div>
           </div>
         </section>
-
-        <SettingsView v-if="activeTab === 'settings'" />
       </div>
     </main>
   </div>
@@ -242,18 +153,19 @@ onMounted(() => {
   display: flex;
   flex-direction: column;
   height: 100%;
-  overflow-y: auto;
+  overflow: hidden;
 }
 
 .workspace-header {
-  padding: 1.25rem 2rem;
+  padding: 1rem 1.75rem;
   border-bottom: 1px solid var(--border-color);
   background-color: var(--bg-header);
+  flex-shrink: 0;
 }
 
 .workspace-header h2 {
   margin: 0;
-  font-size: 0.9rem;
+  font-size: 0.85rem;
   letter-spacing: 0.05em;
   color: var(--text-secondary);
 }
@@ -273,79 +185,123 @@ onMounted(() => {
   border-radius: 8px;
   padding: 1.5rem;
   max-width: 900px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 1.5rem;
+}
+
+.panel-header h3 {
+  margin: 0;
+  font-size: 1.1rem;
+  color: var(--text-primary);
+}
+
+.panel-header p {
+  margin: 0.2rem 0 0;
+  font-size: 0.85rem;
+  color: var(--text-secondary);
 }
 
 .form {
   display: flex;
   flex-direction: column;
   gap: 1rem;
-  margin-bottom: 2rem;
 }
 
-input, select {
-  background: var(--bg-input);
-  border: 1px solid var(--border-color);
+.form-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.form-field label {
+  font-size: 0.85rem;
+  color: var(--text-secondary);
+}
+
+.form-field select {
+  width: 100%;
+  background-color: var(--bg-input);
   color: var(--text-primary);
-  padding: 0.75rem;
+  border: 1px solid var(--border-color);
   border-radius: 6px;
-  font-size: 0.95rem;
+  padding: 0.65rem 0.85rem;
+  font-size: 0.9rem;
 }
 
-input:focus, select:focus {
+.form-field select:focus {
   outline: none;
   border-color: var(--accent-color);
 }
 
-button[type="submit"] {
+.btn-primary {
   background: var(--accent-color);
-  color: white;
+  color: #ffffff;
   border: none;
-  padding: 0.75rem;
+  padding: 0.7rem;
   border-radius: 6px;
   font-weight: 600;
+  font-size: 0.9rem;
   cursor: pointer;
-  transition: background 0.15s;
 }
 
-button[type="submit"]:hover {
+.btn-primary:hover {
   background: var(--accent-hover);
+}
+
+.edges-list h4 {
+  margin: 0 0 0.75rem 0;
+  font-size: 0.95rem;
+  color: var(--text-primary);
+}
+
+.list-container {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.edge-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: var(--bg-main);
+  border: 1px solid var(--border-color);
+  padding: 0.75rem 1rem;
+  border-radius: 6px;
+}
+
+.edge-info {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+
+.edge-flow {
+  font-size: 0.85rem;
 }
 
 code {
   background: var(--code-bg);
   color: var(--code-text);
-  padding: 0.2rem 0.5rem;
+  padding: 0.15rem 0.4rem;
   border-radius: 4px;
   font-family: monospace;
-}
-
-.list ul {
-  list-style: none;
-  padding: 0;
-}
-
-.list li {
-  padding: 0.75rem;
-  border-bottom: 1px solid var(--border-color);
-}
-.edge-item {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 0.75rem;
-  border-bottom: 1px solid var(--border-color);
+  font-size: 0.75rem;
+  width: fit-content;
 }
 
 .badge {
   background: var(--code-bg);
-  color: var(--code-text);
+  color: var(--accent-color);
   padding: 0.15rem 0.4rem;
   border-radius: 4px;
-  font-size: 0.8rem;
+  font-size: 0.75rem;
   font-weight: 600;
 }
 
-.btn-danger {
+.btn-danger-sm {
   background: #e53e3e;
   color: white;
   border: none;
@@ -355,7 +311,7 @@ code {
   font-size: 0.8rem;
 }
 
-.btn-danger:hover {
+.btn-danger-sm:hover {
   background: #c53030;
 }
 </style>

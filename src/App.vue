@@ -9,7 +9,18 @@ import { useSchemaRegistry } from './composables/useSchemaRegistry';
 
 const { validateLink } = useSchemaRegistry();
 
-const { entities, people, loadEntities, loadPeople, addEntity, addPerson, linkNodes } = useDb();
+const { 
+  entities, 
+  people, 
+  relationships, 
+  loadEntities, 
+  loadPeople, 
+  loadRelationships, 
+  addEntity, 
+  addPerson, 
+  linkNodes, 
+  deleteEdge 
+} = useDb();
 
 const activeTab = ref<TabType>('dashboard');
 
@@ -27,6 +38,16 @@ const personEmail = ref('');
 const fromNodeId = ref('');
 const toNodeId = ref('');
 const relationType = ref('WORKS_AT');
+
+async function handleDeleteEdge(edgeId: string) {
+  if (confirm(`Are you sure you want to delete edge ${edgeId}?`)) {
+    try {
+      await deleteEdge(edgeId);
+    } catch (err) {
+      alert(`Failed to delete edge: ${err}`);
+    }
+  }
+}
 
 async function handleEntitySubmit() {
   if (!entityName.value) return;
@@ -73,6 +94,7 @@ async function handleRelationshipSubmit() {
 onMounted(() => {
   loadEntities();
   loadPeople();
+  loadRelationships();
 });
 </script>
 
@@ -181,6 +203,22 @@ onMounted(() => {
 
             <button type="submit">Create Graph Link</button>
           </form>
+
+          <!-- Active Edges List -->
+          <div class="list">
+            <h4>Existing Graph Edges ({{ relationships.length }})</h4>
+            <ul>
+              <li v-for="rel in relationships" :key="rel.id" class="edge-item">
+                <div>
+                  <code>{{ rel.id }}</code>
+                  <div>
+                    <strong>{{ rel.in }}</strong> ➔ <span class="badge">{{ rel.relation_type }}</span> ➔ <strong>{{ rel.out }}</strong>
+                  </div>
+                </div>
+                <button class="btn-danger" @click="handleDeleteEdge(rel.id!)">Delete</button>
+              </li>
+            </ul>
+          </div>
         </section>
 
         <SettingsView v-if="activeTab === 'settings'" />
@@ -221,8 +259,12 @@ onMounted(() => {
 }
 
 .workspace-content {
-  padding: 2rem;
+  padding: 1.5rem;
   flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
 }
 
 .panel {
@@ -285,5 +327,35 @@ code {
 .list li {
   padding: 0.75rem;
   border-bottom: 1px solid var(--border-color);
+}
+.edge-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.75rem;
+  border-bottom: 1px solid var(--border-color);
+}
+
+.badge {
+  background: var(--code-bg);
+  color: var(--code-text);
+  padding: 0.15rem 0.4rem;
+  border-radius: 4px;
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+
+.btn-danger {
+  background: #e53e3e;
+  color: white;
+  border: none;
+  padding: 0.35rem 0.75rem;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 0.8rem;
+}
+
+.btn-danger:hover {
+  background: #c53030;
 }
 </style>

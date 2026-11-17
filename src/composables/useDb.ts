@@ -15,6 +15,14 @@ export interface PersonNode {
     email?: string;
 }
 
+export interface RelationshipEdge {
+    id?: string;
+    in: string;
+    out: string;
+    relation_type?: string;
+}
+
+
 export function useDb() {
     const entities = ref<EntityNode[]>([]);
     const people = ref<PersonNode[]>([]);
@@ -65,12 +73,22 @@ export function useDb() {
         });
     }
 
+    async function loadRelationships() {
+        try {
+            return await invoke<RelationshipEdge[]>("fetch_all_relationships");
+        } catch (err) {
+            console.error("Error fetching relationships:", err);
+            return [];
+        }
+    }
+
     return {
         entities,
         people,
         loading,
         loadEntities,
         loadPeople,
+        loadRelationships,
         addEntity,
         addPerson,
         linkNodes,

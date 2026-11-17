@@ -24,6 +24,14 @@ pub struct PersonNode {
     pub email: Option<String>,
 }
 
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct RelationshipEdge {
+    pub id: Option<String>,
+    pub r#in: String,
+    pub out: String,
+    pub relation_type: Option<String>,
+}
+
 #[tauri::command]
 async fn create_entity(
     state: State<'_, AppState>,
@@ -97,20 +105,56 @@ async fn create_relationship(
     to_id: String,
     relation_type: String,
 ) -> Result<String, String> {
-    // Uses SurrealDB native RELATE syntax to build directed graph edges
+    let edge_table = relation_type.to_lowercase().replace(' ', "_");
+
+    // Direct record format in SurrealDB (e.g., RELATE entity:123 -> supplies_to -> entity:456)
     let sql = format!(
-        "RELATE r'{}'->{}->r'{}' SET relation_type = $rel;",
-        from_id,
-        relation_type.to_lowercase(),
-        to_id
+        "RELATE {} -> {} -> {} SET relation_type = $rel;",
+        from_id, edge_table, to_id
     );
-    state
+
+    let mut response = state
         .db
         .query(&sql)
         .bind(("rel", relation_type))
         .await
         .map_err(|e| e.to_string())?;
+
+    let created: Result<Option<RelationshipEdge>, _> = response.take(0);
+    println!(" [Rust] Created Edge: {:?}", created);
+
     Ok("Relationship created successfully".into())
+}
+
+#[tauri::command]
+async fn fetch_all_relationships(
+    state: State<'_, AppState>,
+) -> Result<Vec<RelationshipEdge>, String> {
+    // Separate queries so SurrealDB executes statement indices cleanly
+    let sql = "
+        SELECT type::string(id) AS id, type::string(in) AS in, type::string(out) AS out, relation_type FROM works_at;
+        SELECT type::string(id) AS id, type::string(in) AS in, type::string(out) AS out, relation_type FROM supplies_to;
+        SELECT type::string(id) AS id, type::string(in) AS in, type::string(out) AS out, relation_type FROM regulates;
+        SELECT type::string(id) AS id, type::string(in) AS in, type::string(out) AS out, relation_type FROM partners_with;
+        SELECT type::string(id) AS id, type::string(in) AS in, type::string(out) AS out, relation_type FROM funded_by;
+        SELECT type::string(id) AS id, type::string(in) AS in, type::string(out) AS out, relation_type FROM introduced_by;
+    ";
+
+    let mut response = state.db.query(sql).await.map_err(|e| e.to_string())?;
+    let mut all_edges = Vec::new();
+
+    // Iterate through all 6 statement results and merge them into one array
+    for i in 0..6 {
+        if let Ok(edges) = response.take::<Vec<RelationshipEdge>>(i) {
+            all_edges.extend(edges);
+        }
+    }
+
+    println!(
+        " [Rust] Total fetched {} relationship edges",
+        all_edges.len()
+    );
+    Ok(all_edges)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -139,7 +183,8 @@ pub fn run() {
             fetch_all_entities,
             create_person,
             fetch_all_people,
-            create_relationship
+            create_relationship,
+            fetch_all_relationships
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

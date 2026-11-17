@@ -5,7 +5,9 @@ import Sidebar, { type TabType } from './components/Sidebar.vue';
 import DashboardView from './views/DashboardView.vue';
 import NetworkMapView from './views/NetworkMapView.vue';
 import SettingsView from './views/SettingsView.vue';
+import { useSchemaRegistry } from './composables/useSchemaRegistry';
 
+const { validateLink } = useSchemaRegistry();
 
 const { entities, people, loadEntities, loadPeople, addEntity, addPerson, linkNodes } = useDb();
 
@@ -43,8 +45,29 @@ async function handlePersonSubmit() {
 
 async function handleRelationshipSubmit() {
   if (!fromNodeId.value || !toNodeId.value) return;
-  await linkNodes(fromNodeId.value, toNodeId.value, relationType.value);
-  alert(`Linked ${fromNodeId.value} -> [${relationType.value}] -> ${toNodeId.value}`);
+
+  // Determine source & target node types
+  const sourceEntity = entities.value.find((e) => e.id === fromNodeId.value);
+  const sourcePerson = people.value.find((p) => p.id === fromNodeId.value);
+  const sourceType = sourceEntity ? sourceEntity.entity_type : sourcePerson ? 'Person' : '';
+
+  const targetEntity = entities.value.find((e) => e.id === toNodeId.value);
+  const targetPerson = people.value.find((p) => p.id === toNodeId.value);
+  const targetType = targetEntity ? targetEntity.entity_type : targetPerson ? 'Person' : '';
+
+  // Validate relationship rule
+  const validation = validateLink(sourceType, targetType, relationType.value);
+  if (!validation.valid) {
+    alert(`Relationship Rejected: ${validation.reason}`);
+    return;
+  }
+
+  try {
+    await linkNodes(fromNodeId.value, toNodeId.value, relationType.value);
+    alert(`Graph edge successfully created: ${fromNodeId.value} ➔ [${relationType.value}] ➔ ${toNodeId.value}`);
+  } catch (err) {
+    alert(`Failed to save edge: ${err}`);
+  }
 }
 
 onMounted(() => {

@@ -92,7 +92,9 @@ async function loadGraphData() {
       people = await invoke('fetch_all_people');
       try {
         edges = await invoke('fetch_all_relationships');
-      } catch {
+        console.log('Fetched Edges from SurrealDB:', edges);
+      } catch (err) {
+        console.error('Error fetching relationships:', err);
         edges = [];
       }
     }
@@ -126,15 +128,17 @@ async function loadGraphData() {
     });
 
     // Add Graph Edges
-    edges.forEach((edge) => {
-      cyElements.push({
-        data: {
-          id: edge.id,
-          source: edge.in || edge.out, // Directed source
-          target: edge.out || edge.in, // Directed target
-          relation: edge.relation_type || 'CONNECTED',
-        },
-      });
+    edges.forEach((edge, index) => {
+      if (edge.in && edge.out) {
+        cyElements.push({
+          data: {
+            id: edge.id || `edge_${index}`,
+            source: edge.in,  // From node record ID
+            target: edge.out, // To node record ID
+            relation: edge.relation_type || 'LINKED',
+          },
+        });
+      }
     });
 
     if (cy) cy.destroy();

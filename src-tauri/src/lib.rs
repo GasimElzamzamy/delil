@@ -29,6 +29,15 @@ pub struct EntityTypeSchema {
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct RelationTypeSchema {
+    pub id: Option<String>,
+    pub name: String,              // e.g., "SUPPLIES_TO" (table name: supplies_to)
+    pub label: String,             // e.g., "Supplies To"
+    pub allowed_from: Vec<String>, // EntityType names; empty = allow all
+    pub allowed_to: Vec<String>,   // EntityType names; empty = allow all
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct EntityNode {
     pub id: Option<String>,
     pub name: String,

@@ -26,6 +26,22 @@ const fieldType = ref<'text' | 'number' | 'select'>('text');
 const fieldRequired = ref(false);
 const fieldOptionsRaw = ref('');
 
+// Interactive Option Chip Builder State
+const optionInput = ref('');
+const stagedOptions = ref<string[]>([]);
+
+function addOptionChip() {
+  const val = optionInput.value.trim();
+  if (val && !stagedOptions.value.includes(val)) {
+    stagedOptions.value.push(val);
+    optionInput.value = '';
+  }
+}
+
+function removeOptionChip(index: number) {
+  stagedOptions.value.splice(index, 1);
+}
+
 function openCreateForm() {
   editingTypeId.value = null;
   typeName.value = '';
@@ -34,6 +50,8 @@ function openCreateForm() {
   nodeColor.value = '#3182ce';
   nodeIcon.value = 'building';
   customFields.value = [];
+  stagedOptions.value = [];
+  optionInput.value = '';
   viewMode.value = 'form';
 }
 
@@ -45,6 +63,8 @@ function openEditForm(schema: EntityTypeSchema) {
   nodeColor.value = schema.color || '#3182ce';
   nodeIcon.value = schema.icon || 'building';
   customFields.value = [...schema.fields];
+  stagedOptions.value = [];
+  optionInput.value = '';
   viewMode.value = 'form';
 }
 
@@ -52,9 +72,7 @@ function addFieldToSchema() {
   if (!fieldKey.value || !fieldLabel.value) return;
 
   const key = fieldKey.value.trim().toLowerCase().replace(/\s+/g, '_');
-  const options = fieldType.value === 'select'
-    ? fieldOptionsRaw.value.split(',').map(s => s.trim()).filter(Boolean)
-    : undefined;
+  const options = fieldType.value === 'select' ? [...stagedOptions.value] : undefined;
 
   customFields.value.push({
     key,
@@ -64,10 +82,13 @@ function addFieldToSchema() {
     options,
   });
 
+  // Reset field builder
   fieldKey.value = '';
   fieldLabel.value = '';
+  fieldType.value = 'text';
   fieldRequired.value = false;
-  fieldOptionsRaw.value = '';
+  stagedOptions.value = [];
+  optionInput.value = '';
 }
 
 function removeField(index: number) {
@@ -131,16 +152,12 @@ onMounted(() => {
         </div>
 
         <div class="segmented-control">
-          <button
-            v-for="opt in [
-              { mode: 'system', label: 'System', icon: 'monitor' },
-              { mode: 'dark', label: 'Dark', icon: 'moon' },
-              { mode: 'light', label: 'Light', icon: 'sun' }
-            ]"
-            :key="opt.mode"
-            :class="['segment-btn', { active: theme === opt.mode }]"
-            @click="setTheme(opt.mode as ThemeMode)"
-          >
+          <button v-for="opt in [
+            { mode: 'system', label: 'System', icon: 'monitor' },
+            { mode: 'dark', label: 'Dark', icon: 'moon' },
+            { mode: 'light', label: 'Light', icon: 'sun' }
+          ]" :key="opt.mode" :class="['segment-btn', { active: theme === opt.mode }]"
+            @click="setTheme(opt.mode as ThemeMode)">
             <Icon :name="opt.icon" size="16" />
             <span>{{ opt.label }}</span>
           </button>
@@ -228,7 +245,7 @@ onMounted(() => {
           </div>
         </div>
 
-        <!-- Field Builder -->
+        <!-- Custom Field Builder -->
         <div class="field-builder">
           <h5>Custom Metadata Fields</h5>
           <div class="builder-inputs">
@@ -245,16 +262,33 @@ onMounted(() => {
             <button type="button" class="btn-secondary" @click="addFieldToSchema">+ Add Field</button>
           </div>
 
-          <input
-            v-if="fieldType === 'select'"
-            v-model="fieldOptionsRaw"
-            placeholder="Options (comma separated, e.g. Public, Private, NGO)"
-            class="options-input"
-          />
+          <!-- Interactive Dropdown Option Builder -->
+          <div v-if="fieldType === 'select'" class="options-builder">
+            <label class="sub-label">Configure Dropdown Select Options:</label>
+            <div class="options-input-row">
+              <input v-model="optionInput" placeholder="Type option value and click + Option or press Enter"
+                @keydown.enter.prevent="addOptionChip" />
+              <button type="button" class="btn-secondary-sm" @click="addOptionChip">+ Option</button>
+            </div>
 
+            <div v-if="stagedOptions.length > 0" class="options-chips">
+              <span v-for="(opt, idx) in stagedOptions" :key="idx" class="chip">
+                {{ opt }}
+                <span class="chip-remove" @click="removeOptionChip(idx)">×</span>
+              </span>
+            </div>
+          </div>
+
+          <!-- Staged Schema Fields -->
           <ul v-if="customFields.length > 0" class="staged-fields">
             <li v-for="(f, idx) in customFields" :key="idx">
-              <span><strong>{{ f.label }}</strong> (<code>{{ f.key }}</code>) - {{ f.field_type }} [{{ f.required ? 'Required' : 'Optional' }}]</span>
+              <div>
+                <strong>{{ f.label }}</strong> (<code>{{ f.key }}</code>) - {{ f.field_type }} [{{ f.required ?
+                  'Required' : 'Optional' }}]
+                <div v-if="f.options && f.options.length > 0" class="field-options-preview">
+                  Options: {{ f.options.join(', ') }}
+                </div>
+              </div>
               <button type="button" class="remove-btn" @click="removeField(idx)">×</button>
             </li>
           </ul>
@@ -336,13 +370,15 @@ onMounted(() => {
   border-bottom: 1px solid var(--border-color);
 }
 
-.section-header-action h3, .section-header h3 {
+.section-header-action h3,
+.section-header h3 {
   margin: 0;
   font-size: 1.1rem;
   color: var(--text-primary);
 }
 
-.section-header-action p, .section-header p {
+.section-header-action p,
+.section-header p {
   margin: 0.2rem 0 0;
   font-size: 0.85rem;
   color: var(--text-secondary);
@@ -521,7 +557,9 @@ onMounted(() => {
   gap: 1rem;
 }
 
-.form-row label, .visual-inputs label, .dynamic-field label {
+.form-row label,
+.visual-inputs label,
+.dynamic-field label {
   display: block;
   font-size: 0.85rem;
   color: var(--text-secondary);
@@ -562,7 +600,8 @@ onMounted(() => {
   gap: 0.75rem;
 }
 
-.visual-config-box h5, .field-builder h5 {
+.visual-config-box h5,
+.field-builder h5 {
   margin: 0;
   font-size: 0.85rem;
   color: var(--text-secondary);

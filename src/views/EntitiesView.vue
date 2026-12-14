@@ -119,39 +119,43 @@ onMounted(() => {
             </div>
         </div>
 
-        <!-- VIEW MODE 2: STRICT SCHEMA FORM -->
+        <!-- VIEW MODE 2: TYPE-FIRST SCHEMA FORM -->
         <form v-else @submit.prevent="handleSubmit" class="form">
             <h4>{{ editingEntityId ? 'Edit Entity Node' : 'Create Entity Node' }}</h4>
 
-            <div class="field-group">
-                <label>Entity Name *</label>
-                <input v-model="entityName" placeholder="Entity Name (e.g. Kocaeli University)" required />
-            </div>
-
+            <!-- Step 1: Select Entity Type FIRST -->
             <div class="field-group">
                 <label>Entity Category / Type *</label>
                 <select v-model="entityType" required :disabled="!!editingEntityId">
-                    <option value="" disabled>Select Entity Category</option>
+                    <option value="" disabled>-- Select Entity Type --</option>
                     <option v-for="t in entityTypes" :key="t.id" :value="t.name">
                         {{ t.label }} ({{ t.name }})
                     </option>
                 </select>
             </div>
 
-            <!-- Schema-Defined Fields Only -->
-            <div v-if="activeTypeSchema && activeTypeSchema.fields.length > 0" class="dynamic-schema-box">
+            <!-- Step 2: Render Schema Fields ONLY after type is selected -->
+            <div v-if="entityType && activeTypeSchema" class="dynamic-schema-box">
                 <h4>{{ activeTypeSchema.label }} Properties</h4>
+
+                <div v-if="activeTypeSchema.fields.length === 0" class="no-fields-msg">
+                    No custom schema fields configured for this type. You can add fields in Settings -> Entity Types
+                    Management.
+                </div>
 
                 <div v-for="field in activeTypeSchema.fields" :key="field.key" class="dynamic-field">
                     <label>{{ field.label }} {{ field.required ? '*' : '(Optional)' }}</label>
 
+                    <!-- Text Input -->
                     <input v-if="field.field_type === 'text'" v-model="dynamicAttributes[field.key]"
                         :placeholder="field.label" :required="field.required" />
 
+                    <!-- Number Input -->
                     <input v-else-if="field.field_type === 'number'" type="number"
                         v-model.number="dynamicAttributes[field.key]" :placeholder="field.label"
                         :required="field.required" />
 
+                    <!-- Dropdown Select -->
                     <select v-else-if="field.field_type === 'select'" v-model="dynamicAttributes[field.key]"
                         :required="field.required">
                         <option value="" disabled>Select {{ field.label }}</option>
@@ -160,7 +164,7 @@ onMounted(() => {
                 </div>
             </div>
 
-            <div class="form-actions">
+            <div v-if="entityType" class="form-actions">
                 <button type="submit" class="btn-primary">Save Entity Node</button>
                 <button type="button" class="btn-secondary" @click="entityViewMode = 'list'">Cancel</button>
             </div>

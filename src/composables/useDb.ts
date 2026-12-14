@@ -19,6 +19,15 @@ export interface EntityTypeSchema {
     fields: FieldConfig[];
 }
 
+export interface RelationTypeSchema {
+    id?: string;
+    name: string;
+    label: string;
+    allowed_from: string[];
+    allowed_to: string[];
+}
+
+
 export interface EntityNode {
     id?: string;
     name: string;
@@ -45,6 +54,7 @@ const entities = ref<EntityNode[]>([]);
 const people = ref<PersonNode[]>([]);
 const relationships = ref<RelationshipEdge[]>([]);
 const entityTypes = ref<EntityTypeSchema[]>([]);
+const relationTypes = ref<RelationTypeSchema[]>([]);
 const loading = ref(false);
 
 export function useDb() {
@@ -80,6 +90,36 @@ export function useDb() {
     async function deleteEntityType(id: string) {
         await invoke<string>("delete_entity_type", { id });
         await loadEntityTypes();
+    }
+
+    async function loadRelationTypes() {
+        try {
+            relationTypes.value = await invoke<RelationTypeSchema[]>("fetch_relation_types");
+        } catch (err) {
+            console.error("Error fetching relation types:", err);
+        }
+    }
+
+    async function saveRelationType(
+        id: string | null,
+        name: string,
+        label: string,
+        allowedFrom: string[],
+        allowedTo: string[]
+    ) {
+        await invoke<RelationTypeSchema>("save_relation_type", {
+            id,
+            name,
+            label,
+            allowedFrom,
+            allowedTo,
+        });
+        await loadRelationTypes();
+    }
+
+    async function deleteRelationType(id: string) {
+        await invoke<string>("delete_relation_type", { id });
+        await loadRelationTypes();
     }
 
     async function loadEntities() {
@@ -136,6 +176,11 @@ export function useDb() {
         await loadRelationships();
     }
 
+    async function updateEdge(oldEdgeId: string, fromId: string, toId: string, relationType: string) {
+        await invoke<string>("update_relationship", { oldEdgeId, fromId, toId, relationType });
+        await loadRelationships();
+    }
+
     async function deleteEntity(id: string) {
         await invoke<string>("delete_entity", { id });
         await loadEntities();
@@ -165,7 +210,12 @@ export function useDb() {
         addPerson,
         linkNodes,
         deleteEdge,
+        updateEdge,
         deleteEntity,
         deletePerson,
+        relationTypes,
+        loadRelationTypes,
+        saveRelationType,
+        deleteRelationType
     };
 }

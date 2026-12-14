@@ -116,6 +116,61 @@ async fn delete_entity_type(state: State<'_, AppState>, id: String) -> Result<St
     Ok("Entity type deleted successfully".into())
 }
 
+#[tauri::command]
+async fn save_relation_type(
+    state: State<'_, AppState>,
+    id: Option<String>,
+    name: String,
+    label: String,
+    allowed_from: Vec<String>,
+    allowed_to: Vec<String>,
+) -> Result<RelationTypeSchema, String> {
+    let table_slug = name.trim().to_lowercase().replace(' ', "_");
+    let record_id = id.unwrap_or_else(|| format!("relation_type:{}", table_slug));
+
+    let sql = format!(
+        "UPSERT {} SET name = $name, label = $label, allowed_from = $allowed_from, allowed_to = $allowed_to RETURN type::string(id) AS id, name, label, allowed_from, allowed_to;",
+        record_id
+    );
+
+    let mut response = state
+        .db
+        .query(&sql)
+        .bind(("name", name.trim().to_uppercase().replace(' ', "_")))
+        .bind(("label", label.trim().to_string()))
+        .bind(("allowed_from", allowed_from))
+        .bind(("allowed_to", allowed_to))
+        .await
+        .map_err(|e| e.to_string())?;
+
+    // Ensure unique edge constraint on this relation's edge table
+    let idx_sql = format!(
+        "DEFINE INDEX IF NOT EXISTS unique_link ON TABLE {} FIELDS in, out UNIQUE;",
+        table_slug
+    );
+    let _ = state.db.query(&idx_sql).await;
+
+    let schema: Option<RelationTypeSchema> = response.take(0).map_err(|e| e.to_string())?;
+    schema.ok_or_else(|| "Failed to save relation type schema".into())
+}
+
+#[tauri::command]
+async fn fetch_relation_types(
+    state: State<'_, AppState>,
+) -> Result<Vec<RelationTypeSchema>, String> {
+    let sql =
+        "SELECT type::string(id) AS id, name, label, allowed_from, allowed_to FROM relation_type;";
+    let mut response = state.db.query(sql).await.map_err(|e| e.to_string())?;
+    Ok(response.take(0).unwrap_or_default())
+}
+
+#[tauri::command]
+async fn delete_relation_type(state: State<'_, AppState>, id: String) -> Result<String, String> {
+    let sql = format!("DELETE {};", id);
+    state.db.query(&sql).await.map_err(|e| e.to_string())?;
+    Ok("Relation type deleted successfully".into())
+}
+
 // --- ENTITY CRUD COMMANDS ---
 
 #[tauri::command]
@@ -238,11 +293,50 @@ async fn create_relationship(
 ) -> Result<String, String> {
     let edge_table = relation_type.to_lowercase().replace(' ', "_");
 
+    // 1. Validate endpoint restrictions against RelationTypeSchema
+    let schema_sql = format!("SELECT * FROM relation_type:{};", edge_table);
+    let mut schema_res = state
+        .db
+        .query(&schema_sql)
+        .await
+        .map_err(|e| e.to_string())?;
+    if let Ok(Some(schema)) = schema_res.take::<Option<RelationTypeSchema>>(0) {
+        let mut nodes_res = state
+            .db
+            .query("SELECT type::string(id) AS id, name, entity_type, location, attributes FROM type::thing($from); SELECT type::string(id) AS id, name, entity_type, location, attributes FROM type::thing($to);")
+            .bind(("from", from_id.clone()))
+            .bind(("to", to_id.clone()))
+            .await
+            .map_err(|e| e.to_string())?;
+
+        let from_node: Option<EntityNode> = nodes_res.take(0).unwrap_or(None);
+        let to_node: Option<EntityNode> = nodes_res.take(1).unwrap_or(None);
+
+        if !schema.allowed_from.is_empty() {
+            let from_type = from_node.map(|n| n.entity_type).unwrap_or_default();
+            if !schema.allowed_from.contains(&from_type) {
+                return Err(format!(
+                    "Restriction Error: '{}' cannot originate from type '{}'.",
+                    schema.label, from_type
+                ));
+            }
+        }
+        if !schema.allowed_to.is_empty() {
+            let to_type = to_node.map(|n| n.entity_type).unwrap_or_default();
+            if !schema.allowed_to.contains(&to_type) {
+                return Err(format!(
+                    "Restriction Error: '{}' cannot target type '{}'.",
+                    schema.label, to_type
+                ));
+            }
+        }
+    }
+
+    // 2. Duplicate check
     let check_sql = format!(
         "SELECT type::string(id) AS id FROM {} WHERE in = type::thing($from) AND out = type::thing($to);",
         edge_table
     );
-
     let mut check_res = state
         .db
         .query(&check_sql)
@@ -252,7 +346,6 @@ async fn create_relationship(
         .map_err(|e| e.to_string())?;
 
     let existing: Vec<RelationshipEdge> = check_res.take(0).unwrap_or_default();
-
     if !existing.is_empty() {
         return Err(format!(
             "Duplicate Blocked: A '{}' relationship from '{}' to '{}' already exists.",
@@ -260,11 +353,11 @@ async fn create_relationship(
         ));
     }
 
+    // 3. Create edge
     let sql = format!(
         "RELATE {} -> {} -> {} SET relation_type = $rel;",
         from_id, edge_table, to_id
     );
-
     state
         .db
         .query(&sql)
@@ -279,24 +372,37 @@ async fn create_relationship(
 async fn fetch_all_relationships(
     state: State<'_, AppState>,
 ) -> Result<Vec<RelationshipEdge>, String> {
-    let sql = "
-        SELECT type::string(id) AS id, type::string(in) AS in, type::string(out) AS out, relation_type FROM works_at;
-        SELECT type::string(id) AS id, type::string(in) AS in, type::string(out) AS out, relation_type FROM supplies_to;
-        SELECT type::string(id) AS id, type::string(in) AS in, type::string(out) AS out, relation_type FROM regulates;
-        SELECT type::string(id) AS id, type::string(in) AS in, type::string(out) AS out, relation_type FROM partners_with;
-        SELECT type::string(id) AS id, type::string(in) AS in, type::string(out) AS out, relation_type FROM funded_by;
-        SELECT type::string(id) AS id, type::string(in) AS in, type::string(out) AS out, relation_type FROM introduced_by;
-    ";
+    let mut type_res = state
+        .db
+        .query("SELECT type::string(id) AS id, name, label, allowed_from, allowed_to FROM relation_type;")
+        .await
+        .map_err(|e| e.to_string())?;
+    let rel_types: Vec<RelationTypeSchema> = type_res.take(0).unwrap_or_default();
 
-    let mut response = state.db.query(sql).await.map_err(|e| e.to_string())?;
+    let mut tables: Vec<String> = rel_types
+        .into_iter()
+        .map(|rt| rt.name.to_lowercase().replace(' ', "_"))
+        .collect();
+
+    if tables.is_empty() {
+        return Ok(vec![]);
+    }
+    tables.sort();
+    tables.dedup();
+
+    let sql: String = tables
+        .iter()
+        .map(|t| format!("SELECT type::string(id) AS id, type::string(in) AS in, type::string(out) AS out, relation_type FROM {};", t))
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let mut response = state.db.query(&sql).await.map_err(|e| e.to_string())?;
     let mut all_edges = Vec::new();
-
-    for i in 0..6 {
+    for i in 0..tables.len() {
         if let Ok(edges) = response.take::<Vec<RelationshipEdge>>(i) {
             all_edges.extend(edges);
         }
     }
-
     Ok(all_edges)
 }
 
@@ -308,6 +414,99 @@ async fn delete_relationship(
     let sql = format!("DELETE {};", edge_id);
     state.db.query(&sql).await.map_err(|e| e.to_string())?;
     Ok("Relationship deleted successfully".into())
+}
+
+#[tauri::command]
+async fn update_relationship(
+    state: State<'_, AppState>,
+    old_edge_id: String,
+    from_id: String,
+    to_id: String,
+    relation_type: String,
+) -> Result<String, String> {
+    let edge_table = relation_type.to_lowercase().replace(' ', "_");
+
+    // 1. Validate endpoint restrictions against RelationTypeSchema
+    let schema_sql = format!("SELECT * FROM relation_type:{};", edge_table);
+    let mut schema_res = state
+        .db
+        .query(&schema_sql)
+        .await
+        .map_err(|e| e.to_string())?;
+    if let Ok(Some(schema)) = schema_res.take::<Option<RelationTypeSchema>>(0) {
+        let mut nodes_res = state
+            .db
+            .query("SELECT type::string(id) AS id, name, entity_type, location, attributes FROM type::thing($from); SELECT type::string(id) AS id, name, entity_type, location, attributes FROM type::thing($to);")
+            .bind(("from", from_id.clone()))
+            .bind(("to", to_id.clone()))
+            .await
+            .map_err(|e| e.to_string())?;
+
+        let from_node: Option<EntityNode> = nodes_res.take(0).unwrap_or(None);
+        let to_node: Option<EntityNode> = nodes_res.take(1).unwrap_or(None);
+
+        if !schema.allowed_from.is_empty() {
+            let from_type = from_node.map(|n| n.entity_type).unwrap_or_default();
+            if !schema.allowed_from.contains(&from_type) {
+                return Err(format!(
+                    "Restriction Error: '{}' cannot originate from type '{}'.",
+                    schema.label, from_type
+                ));
+            }
+        }
+        if !schema.allowed_to.is_empty() {
+            let to_type = to_node.map(|n| n.entity_type).unwrap_or_default();
+            if !schema.allowed_to.contains(&to_type) {
+                return Err(format!(
+                    "Restriction Error: '{}' cannot target type '{}'.",
+                    schema.label, to_type
+                ));
+            }
+        }
+    }
+
+    // 2. Duplicate check (ignore the edge currently being edited)
+    let check_sql = format!(
+        "SELECT type::string(id) AS id FROM {} WHERE in = type::thing($from) AND out = type::thing($to) AND id != type::thing($old_id);",
+        edge_table
+    );
+    let mut check_res = state
+        .db
+        .query(&check_sql)
+        .bind(("from", from_id.clone()))
+        .bind(("to", to_id.clone()))
+        .bind(("old_id", old_edge_id.clone()))
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let existing: Vec<RelationshipEdge> = check_res.take(0).unwrap_or_default();
+    if !existing.is_empty() {
+        return Err(format!(
+            "Duplicate Blocked: Another '{}' relationship from '{}' to '{}' already exists.",
+            relation_type, from_id, to_id
+        ));
+    }
+
+    // 3. Delete old edge and create updated edge
+    let delete_sql = format!("DELETE {};", old_edge_id);
+    state
+        .db
+        .query(&delete_sql)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let relate_sql = format!(
+        "RELATE {} -> {} -> {} SET relation_type = $rel;",
+        from_id, edge_table, to_id
+    );
+    state
+        .db
+        .query(&relate_sql)
+        .bind(("rel", relation_type))
+        .await
+        .map_err(|e| e.to_string())?;
+
+    Ok("Relationship updated successfully".into())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -357,10 +556,14 @@ pub fn run() {
             create_relationship,
             fetch_all_relationships,
             delete_relationship,
+            update_relationship,
             save_entity_type,
             fetch_entity_types,
             delete_entity_type,
-            update_entity
+            update_entity,
+            save_relation_type,
+            fetch_relation_types,
+            delete_relation_type,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

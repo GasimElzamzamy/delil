@@ -1,20 +1,23 @@
 <script setup lang="ts">
-import { ref, onMounted } from 'vue';
+import { ref, onMounted, computed, watch } from 'vue';
 import { useDb } from './composables/useDb';
 import Sidebar, { type TabType } from './components/Sidebar.vue';
 import DashboardView from './views/DashboardView.vue';
 import NetworkMapView from './views/NetworkMapView.vue';
 import EntitiesView from './views/EntitiesView.vue';
+import RelationshipsView from './views/RelationshipsView.vue';
 import SettingsView from './views/SettingsView.vue';
 
 const {
   entities,
   people,
   relationships,
+  relationTypes,
   loadEntities,
   loadPeople,
   loadRelationships,
   loadEntityTypes,
+  loadRelationTypes,
   linkNodes,
   deleteEdge,
 } = useDb();
@@ -24,7 +27,25 @@ const activeTab = ref<TabType>('dashboard');
 // Relationship Form state
 const fromNodeId = ref('');
 const toNodeId = ref('');
-const relationType = ref('WORKS_AT');
+const relationType = ref('');
+
+const activeRelationSchema = computed(() =>
+  relationTypes.value.find((r) => r.name === relationType.value)
+);
+
+const filteredFromEntities = computed(() => {
+  const allowed = activeRelationSchema.value?.allowed_from || [];
+  return allowed.length === 0
+    ? entities.value
+    : entities.value.filter((e) => allowed.includes(e.entity_type));
+});
+
+const filteredToEntities = computed(() => {
+  const allowed = activeRelationSchema.value?.allowed_to || [];
+  return allowed.length === 0
+    ? entities.value
+    : entities.value.filter((e) => allowed.includes(e.entity_type));
+});
 
 async function handleRelationshipSubmit() {
   if (!fromNodeId.value || !toNodeId.value) return;
@@ -42,12 +63,18 @@ async function handleDeleteEdge(id: string) {
     await deleteEdge(id);
   }
 }
+// Clear selected endpoints if relationType changes so invalid selections aren't submitted
+watch(relationType, () => {
+  fromNodeId.value = '';
+  toNodeId.value = '';
+});
 
 onMounted(() => {
   loadEntities();
   loadPeople();
   loadRelationships();
   loadEntityTypes();
+  loadRelationTypes();
 });
 </script>
 
@@ -67,72 +94,7 @@ onMounted(() => {
         <NetworkMapView v-if="activeTab === 'map'" />
         <EntitiesView v-if="activeTab === 'entities'" />
         <SettingsView v-if="activeTab === 'settings'" />
-
-        <!-- RELATIONSHIPS PANEL -->
-        <section v-if="activeTab === 'relationships'" class="panel">
-          <div class="panel-header">
-            <h3>Connect Nodes (Graph Edge)</h3>
-            <p>Create directed links between database entities.</p>
-          </div>
-
-          <form @submit.prevent="handleRelationshipSubmit" class="form">
-            <div class="form-field">
-              <label>Source Node (From):</label>
-              <select v-model="fromNodeId" required>
-                <option value="" disabled>Select Source</option>
-                <optgroup label="Entities">
-                  <option v-for="e in entities" :key="e.id" :value="e.id">{{ e.name }} ({{ e.id }})</option>
-                </optgroup>
-                <optgroup label="People">
-                  <option v-for="p in people" :key="p.id" :value="p.id">{{ p.name }} ({{ p.id }})</option>
-                </optgroup>
-              </select>
-            </div>
-
-            <div class="form-field">
-              <label>Relationship Type:</label>
-              <select v-model="relationType">
-                <option value="WORKS_AT">WORKS_AT (Person -> Entity)</option>
-                <option value="SUPPLIES_TO">SUPPLIES_TO (Entity -> Entity)</option>
-                <option value="REGULATES">REGULATES (Gov -> Entity)</option>
-                <option value="PARTNERS_WITH">PARTNERS_WITH (Entity -> Entity)</option>
-                <option value="FUNDED_BY">FUNDED_BY (Entity -> Entity)</option>
-                <option value="INTRODUCED_BY">INTRODUCED_BY (Person -> Person)</option>
-              </select>
-            </div>
-
-            <div class="form-field">
-              <label>Target Node (To):</label>
-              <select v-model="toNodeId" required>
-                <option value="" disabled>Select Target</option>
-                <optgroup label="Entities">
-                  <option v-for="e in entities" :key="e.id" :value="e.id">{{ e.name }} ({{ e.id }})</option>
-                </optgroup>
-                <optgroup label="People">
-                  <option v-for="p in people" :key="p.id" :value="p.id">{{ p.name }} ({{ p.id }})</option>
-                </optgroup>
-              </select>
-            </div>
-
-            <button type="submit" class="btn-primary">Create Graph Link</button>
-          </form>
-
-          <div class="edges-list">
-            <h4>Existing Graph Edges ({{ relationships.length }})</h4>
-            <div class="list-container">
-              <div v-for="rel in relationships" :key="rel.id" class="edge-item">
-                <div class="edge-info">
-                  <code>{{ rel.id }}</code>
-                  <div class="edge-flow">
-                    <strong>{{ rel.in }}</strong> ➔ <span class="badge">{{ rel.relation_type }}</span> ➔ <strong>{{
-                      rel.out }}</strong>
-                  </div>
-                </div>
-                <button class="btn-danger-sm" @click="handleDeleteEdge(rel.id!)">Delete</button>
-              </div>
-            </div>
-          </div>
-        </section>
+        <RelationshipsView v-if="activeTab === 'relationships'" />
       </div>
     </main>
   </div>

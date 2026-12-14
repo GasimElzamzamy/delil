@@ -5,10 +5,24 @@ import { useDb, type FieldConfig, type EntityTypeSchema } from '../composables/u
 import Icon from '../components/Icon.vue';
 
 const { theme, setTheme } = useTheme();
-const { entityTypes, loadEntityTypes, saveEntityType, deleteEntityType } = useDb();
-
-const activeSubTab = ref<'appearance' | 'schemas'>('appearance');
+const {
+  entityTypes,
+  loadEntityTypes,
+  saveEntityType,
+  deleteEntityType,
+  relationTypes,
+  loadRelationTypes,
+  saveRelationType,
+  deleteRelationType
+} = useDb();
+const activeSubTab = ref<'appearance' | 'schemas' | 'relations'>('appearance');
 const viewMode = ref<'list' | 'form'>('list');
+const relViewMode = ref<'list' | 'form'>('list');
+const editingRelId = ref<string | null>(null);
+const relName = ref('');
+const relLabel = ref('');
+const relAllowedFrom = ref<string[]>([]);
+const relAllowedTo = ref<string[]>([]);
 
 // Form state
 const editingTypeId = ref<string | null>(null);
@@ -119,8 +133,49 @@ async function handleDeleteType(id: string) {
   }
 }
 
+function openCreateRelForm() {
+  editingRelId.value = null;
+  relName.value = '';
+  relLabel.value = '';
+  relAllowedFrom.value = [];
+  relAllowedTo.value = [];
+  relViewMode.value = 'form';
+}
+
+function openEditRelForm(schema: any) {
+  editingRelId.value = schema.id || null;
+  relName.value = schema.name;
+  relLabel.value = schema.label;
+  relAllowedFrom.value = [...(schema.allowed_from || [])];
+  relAllowedTo.value = [...(schema.allowed_to || [])];
+  relViewMode.value = 'form';
+}
+
+async function handleSaveRelType() {
+  if (!relName.value || !relLabel.value) return;
+  try {
+    await saveRelationType(
+      editingRelId.value,
+      relName.value.trim(),
+      relLabel.value.trim(),
+      relAllowedFrom.value,
+      relAllowedTo.value
+    );
+    relViewMode.value = 'list';
+  } catch (err) {
+    alert(`Failed to save Relation Type: ${err}`);
+  }
+}
+
+async function handleDeleteRelType(id: string) {
+  if (confirm(`Delete this Relation Type schema?`)) {
+    await deleteRelationType(id);
+  }
+}
+
 onMounted(() => {
   loadEntityTypes();
+  loadRelationTypes();
 });
 </script>
 
@@ -132,6 +187,9 @@ onMounted(() => {
       </button>
       <button :class="{ active: activeSubTab === 'schemas' }" @click="activeSubTab = 'schemas'">
         <Icon name="entities" size="16" /> Entity Types Management
+      </button>
+      <button :class="{ active: activeSubTab === 'relations' }" @click="activeSubTab = 'relations'">
+        <Icon name="relationships" size="16" /> Relation Types
       </button>
     </nav>
 
@@ -297,6 +355,96 @@ onMounted(() => {
         <div class="form-actions">
           <button type="submit" class="btn-primary">Save Entity Type Schema</button>
           <button type="button" class="btn-secondary" @click="viewMode = 'list'">Cancel</button>
+        </div>
+      </form>
+    </div>
+
+    <!-- RELATION TYPES SCHEMA MANAGEMENT TAB -->
+    <div v-if="activeSubTab === 'relations'" class="section-card">
+      <div class="section-header-action">
+        <div>
+          <h3>Relation Types & Restrictions</h3>
+          <p>Define edge labels and restrict valid source and target entity types.</p>
+        </div>
+        <button v-if="relViewMode === 'list'" class="btn-primary" @click="openCreateRelForm">+ Create Relation
+          Type</button>
+        <button v-else class="btn-secondary" @click="relViewMode = 'list'">Back to List</button>
+      </div>
+
+      <!-- LIST VIEW -->
+      <div v-if="relViewMode === 'list'" class="schema-grid">
+        <div v-for="r in relationTypes" :key="r.id" class="schema-card">
+          <div class="card-top">
+            <div>
+              <h4 class="type-name">{{ r.label }}</h4>
+              <code class="type-identifier">{{ r.name }}</code>
+            </div>
+          </div>
+
+          <div class="fields-preview">
+            <span class="fields-count">From (Source):</span>
+            <div class="tags-wrapper">
+              <span v-if="!r.allowed_from?.length" class="field-tag">Any Entity Type</span>
+              <span v-for="t in r.allowed_from" :key="t" class="field-tag required">{{ t }}</span>
+            </div>
+
+            <span class="fields-count" style="margin-top: 0.35rem;">To (Target):</span>
+            <div class="tags-wrapper">
+              <span v-if="!r.allowed_to?.length" class="field-tag">Any Entity Type</span>
+              <span v-for="t in r.allowed_to" :key="t" class="field-tag required">{{ t }}</span>
+            </div>
+          </div>
+
+          <div class="card-actions">
+            <button class="btn-secondary-sm" @click="openEditRelForm(r)">Edit</button>
+            <button class="btn-danger-sm" @click="handleDeleteRelType(r.id!)">Delete</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- CREATE / EDIT FORM -->
+      <form v-else @submit.prevent="handleSaveRelType" class="add-type-form">
+        <h4>{{ editingRelId ? 'Edit Relation Type' : 'Define New Relation Type' }}</h4>
+
+        <div class="form-row">
+          <div>
+            <label>Relation Identifier *</label>
+            <input v-model="relName" placeholder="e.g. SUPPLIES_TO" required :disabled="!!editingRelId" />
+          </div>
+          <div>
+            <label>Display Label *</label>
+            <input v-model="relLabel" placeholder="e.g. Supplies To" required />
+          </div>
+        </div>
+
+        <div class="visual-config-box">
+          <h5>Endpoint Restrictions (Leave unchecked to allow all types)</h5>
+          <div class="visual-inputs">
+            <div>
+              <label>Allowed Source Types (From)</label>
+              <div class="tags-wrapper" style="flex-direction: column; gap: 0.4rem;">
+                <label v-for="et in entityTypes" :key="et.name" class="checkbox-label">
+                  <input type="checkbox" :value="et.name" v-model="relAllowedFrom" />
+                  {{ et.label }} (<code>{{ et.name }}</code>)
+                </label>
+              </div>
+            </div>
+
+            <div>
+              <label>Allowed Target Types (To)</label>
+              <div class="tags-wrapper" style="flex-direction: column; gap: 0.4rem;">
+                <label v-for="et in entityTypes" :key="et.name" class="checkbox-label">
+                  <input type="checkbox" :value="et.name" v-model="relAllowedTo" />
+                  {{ et.label }} (<code>{{ et.name }}</code>)
+                </label>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="form-actions">
+          <button type="submit" class="btn-primary">Save Relation Type</button>
+          <button type="button" class="btn-secondary" @click="relViewMode = 'list'">Cancel</button>
         </div>
       </form>
     </div>

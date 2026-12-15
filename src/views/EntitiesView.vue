@@ -1,4 +1,5 @@
 <script setup lang="ts">
+
 import { ref, computed, watch, nextTick, onMounted } from 'vue';
 import { useDb, type EntityNode } from '../composables/useDb';
 
@@ -10,6 +11,8 @@ const {
     addEntity,
     updateEntity,
     deleteEntity,
+    getEntityDisplayName,
+    formatFromTemplate,
 } = useDb();
 
 const entityViewMode = ref<'list' | 'form'>('list');
@@ -59,18 +62,11 @@ async function handleSubmit() {
         }
     }
 
-    // Automatically derive a display name from schema attributes
-    const schemaFields = activeTypeSchema.value?.fields || [];
-    const firstPopulatedKey = schemaFields.find((f) => dynamicAttributes.value[f.key])?.key;
-
-    const derivedName = String(
-        dynamicAttributes.value['name'] ||
-        dynamicAttributes.value['title'] ||
-        dynamicAttributes.value['full_name'] ||
-        (firstPopulatedKey ? dynamicAttributes.value[firstPopulatedKey] : '') ||
-        activeTypeSchema.value?.label ||
-        entityType.value
-    ).trim();
+    const derivedName = formatFromTemplate(
+        activeTypeSchema.value,
+        dynamicAttributes.value,
+        activeTypeSchema.value?.label || entityType.value
+    );
 
     try {
         if (editingEntityId.value) {
@@ -118,7 +114,7 @@ onMounted(() => {
             <div v-for="item in entities" :key="item.id" class="entity-card">
                 <div class="card-main-info">
                     <code>{{ item.id }}</code>
-                    <h4>{{ item.name }}</h4>
+                    <h4>{{ getEntityDisplayName(item) }}</h4>
                     <span class="badge">{{ item.entity_type }}</span>
                 </div>
 

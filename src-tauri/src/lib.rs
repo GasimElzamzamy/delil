@@ -25,6 +25,7 @@ pub struct EntityTypeSchema {
     pub shape: Option<String>,
     pub color: Option<String>,
     pub icon: Option<String>,
+    pub label_template: Option<String>,
     pub fields: Vec<FieldConfig>,
 }
 
@@ -73,14 +74,14 @@ async fn save_entity_type(
     shape: Option<String>,
     color: Option<String>,
     icon: Option<String>,
+    label_template: Option<String>,
     fields: Vec<FieldConfig>,
 ) -> Result<EntityTypeSchema, String> {
     let record_id =
         id.unwrap_or_else(|| format!("entity_type:{}", name.to_lowercase().replace(' ', "_")));
 
-    // Native SurrealDB 2.x UPSERT statement
     let sql = format!(
-        "UPSERT {} SET name = $name, label = $label, shape = $shape, color = $color, icon = $icon, fields = $fields RETURN type::string(id) AS id, name, label, shape, color, icon, fields;",
+        "UPSERT {} SET name = $name, label = $label, shape = $shape, color = $color, icon = $icon, label_template = $label_template, fields = $fields RETURN type::string(id) AS id, name, label, shape, color, icon, label_template, fields;",
         record_id
     );
 
@@ -92,6 +93,7 @@ async fn save_entity_type(
         .bind(("shape", shape.unwrap_or_else(|| "ellipse".into())))
         .bind(("color", color.unwrap_or_else(|| "#3182ce".into())))
         .bind(("icon", icon))
+        .bind(("label_template", label_template))
         .bind(("fields", fields))
         .await
         .map_err(|e| e.to_string())?;
@@ -102,8 +104,7 @@ async fn save_entity_type(
 
 #[tauri::command]
 async fn fetch_entity_types(state: State<'_, AppState>) -> Result<Vec<EntityTypeSchema>, String> {
-    let sql =
-        "SELECT type::string(id) AS id, name, label, shape, color, icon, fields FROM entity_type;";
+    let sql = "SELECT type::string(id) AS id, name, label, shape, color, icon, label_template, fields FROM entity_type;";
     let mut response = state.db.query(sql).await.map_err(|e| e.to_string())?;
     let types: Vec<EntityTypeSchema> = response.take(0).unwrap_or_default();
     Ok(types)

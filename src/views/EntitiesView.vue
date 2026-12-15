@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, watch, onMounted } from 'vue';
+import { ref, computed, watch, nextTick, onMounted } from 'vue';
 import { useDb, type EntityNode } from '../composables/useDb';
 
 const {
@@ -14,38 +14,41 @@ const {
 
 const entityViewMode = ref<'list' | 'form'>('list');
 const editingEntityId = ref<string | null>(null);
-const entityName = ref('');
 const entityType = ref('');
 const dynamicAttributes = ref<Record<string, any>>({});
+const isPopulatingEdit = ref(false);
+
 
 // Active schema matching the selected category
 const activeTypeSchema = computed(() => {
     return entityTypes.value.find((t) => t.name === entityType.value);
 });
 
-// Clear attributes when category changes
+// Clear attributes only when user manually switches category
 watch(entityType, () => {
+    if (isPopulatingEdit.value) return;
     dynamicAttributes.value = {};
 });
 
 function openCreateForm() {
     editingEntityId.value = null;
-    entityName.value = '';
     entityType.value = '';
     dynamicAttributes.value = {};
     entityViewMode.value = 'form';
 }
 
-function openEditForm(item: EntityNode) {
+async function openEditForm(item: EntityNode) {
+    isPopulatingEdit.value = true;
     editingEntityId.value = item.id || null;
-    entityName.value = item.name;
     entityType.value = item.entity_type;
     dynamicAttributes.value = item.attributes ? { ...item.attributes } : {};
     entityViewMode.value = 'form';
+    await nextTick();
+    isPopulatingEdit.value = false;
 }
 
 async function handleSubmit() {
-    if (!entityName.value || !entityType.value) return;
+    if (!entityType.value) return;
 
     if (activeTypeSchema.value) {
         for (const field of activeTypeSchema.value.fields) {
@@ -56,12 +59,26 @@ async function handleSubmit() {
         }
     }
 
+    // Automatically derive a display name from schema attributes
+    const schemaFields = activeTypeSchema.value?.fields || [];
+    const firstPopulatedKey = schemaFields.find((f) => dynamicAttributes.value[f.key])?.key;
+
+    const derivedName = String(
+        dynamicAttributes.value['name'] ||
+        dynamicAttributes.value['title'] ||
+        dynamicAttributes.value['full_name'] ||
+        (firstPopulatedKey ? dynamicAttributes.value[firstPopulatedKey] : '') ||
+        activeTypeSchema.value?.label ||
+        entityType.value
+    ).trim();
+
     try {
         if (editingEntityId.value) {
-            await updateEntity(editingEntityId.value, entityName.value, entityType.value, dynamicAttributes.value);
+            await updateEntity(editingEntityId.value, derivedName, entityType.value, dynamicAttributes.value);
         } else {
-            await addEntity(entityName.value, entityType.value, undefined, dynamicAttributes.value);
+            await addEntity(derivedName, entityType.value, undefined, dynamicAttributes.value);
         }
+        editingEntityId.value = null;
         entityViewMode.value = 'list';
     } catch (err) {
         alert(`Failed to save Entity: ${err}`);

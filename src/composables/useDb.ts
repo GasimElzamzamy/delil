@@ -16,6 +16,7 @@ export interface EntityTypeSchema {
     shape?: string;
     color?: string;
     icon?: string;
+    label_template?: string;
     fields: FieldConfig[];
 }
 
@@ -73,6 +74,7 @@ export function useDb() {
         shape: string,
         color: string,
         icon: string,
+        labelTemplate: string,
         fields: FieldConfig[]
     ) {
         await invoke<EntityTypeSchema>("save_entity_type", {
@@ -82,6 +84,7 @@ export function useDb() {
             shape,
             color,
             icon,
+            labelTemplate: labelTemplate.trim() || null,
             fields,
         });
         await loadEntityTypes();
@@ -90,6 +93,73 @@ export function useDb() {
     async function deleteEntityType(id: string) {
         await invoke<string>("delete_entity_type", { id });
         await loadEntityTypes();
+    }
+
+    function formatFromTemplate(
+        schema: EntityTypeSchema | undefined,
+        attributes: Record<string, any> | undefined,
+        fallback: string,
+        overrideTemplate?: string
+    ): string {
+        const attrs = attributes || {};
+        const rawTemplate = overrideTemplate !== undefined ? overrideTemplate : schema?.label_template;
+        const template = typeof rawTemplate === "string" ? rawTemplate.trim() : "";
+
+        // If no template is defined, pick the first populated field in SCHEMA order
+        if (!template) {
+            if (schema?.fields?.length) {
+                for (const field of schema.fields) {
+                    const val = attrs[field.key];
+                    if (val !== null && val !== undefined && String(val).trim() !== "") {
+                        return String(val).trim();
+                    }
+                }
+            }
+            return fallback;
+        }
+
+        const normalize = (s: string) => s.trim().toLowerCase().replace(/[\s-]+/g, "_");
+
+        // Build case-insensitive & label-aware lookup map for attributes
+        const lookup = new Map<string, any>();
+        for (const [k, v] of Object.entries(attrs)) {
+            lookup.set(k, v);
+            lookup.set(normalize(k), v);
+        }
+        if (schema?.fields?.length) {
+            for (const f of schema.fields) {
+                if (attrs[f.key] !== undefined) {
+                    lookup.set(normalize(f.label), attrs[f.key]);
+                }
+            }
+        }
+
+        // 1. Replace any {token} placeholder (supports spaces, hyphens, and Unicode)
+        let resolved = template.replace(/\{([^}]+)\}/g, (_, rawKey) => {
+            const val = lookup.get(rawKey.trim()) ?? lookup.get(normalize(rawKey));
+            return val !== null && val !== undefined ? String(val).trim() : "";
+        });
+
+        // 2. Strip empty parentheses/brackets left by blank optional fields
+        resolved = resolved.replace(/\(\s*\)/g, "").replace(/\[\s*\]/g, "");
+
+        // 3. Clean dangling or doubled delimiters
+        resolved = resolved
+            .replace(/\s*([-|/:])\s*(?=[-|/:]|$)/g, "")
+            .replace(/^\s*[-|/:]\s*/g, "")
+            .replace(/\s{2,}/g, " ")
+            .trim();
+
+        return resolved || fallback;
+    }
+
+    function getEntityDisplayName(entity: EntityNode): string {
+        const schema = entityTypes.value.find((t) => t.name === entity.entity_type);
+        return formatFromTemplate(
+            schema,
+            entity.attributes,
+            entity.name || schema?.label || entity.entity_type
+        );
     }
 
     async function loadRelationTypes() {
@@ -216,6 +286,8 @@ export function useDb() {
         relationTypes,
         loadRelationTypes,
         saveRelationType,
-        deleteRelationType
+        deleteRelationType,
+        formatFromTemplate,
+        getEntityDisplayName,
     };
 }

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+
 import { ref, onMounted, onUnmounted, watch } from 'vue';
 import cytoscape, { type Core, type Stylesheet } from 'cytoscape';
 import { invoke } from '@tauri-apps/api/core';
@@ -13,15 +14,23 @@ interface RawEdge {
   relation_type?: string;
 }
 
-const cyContainer = ref<HTMLDivElement | null>(null);
 let cy: Core | null = null;
 
+const cyContainer = ref<HTMLDivElement | null>(null);
 const layoutType = ref<'concentric' | 'grid' | 'cose'>('concentric');
 const loading = ref(false);
 const selectedElement = ref<any>(null);
-
 const { activeTheme } = useTheme();
-const { deleteEdge, deleteEntity, deletePerson, entityTypes, loadEntityTypes } = useDb();
+const labelMode = ref<'full' | 'compact'>('full');
+
+const {
+  deleteEdge,
+  deleteEntity,
+  deletePerson,
+  entityTypes,
+  loadEntityTypes,
+  getEntityDisplayName
+} = useDb();
 
 function getStyles(): Stylesheet[] {
   const isDark = activeTheme.value === 'dark';
@@ -30,11 +39,14 @@ function getStyles(): Stylesheet[] {
       selector: 'node',
       style: {
         'label': 'data(label)',
+        'text-wrap': 'wrap',
+        'text-max-width': '110px',
         'color': isDark ? '#e2e8f0' : '#1a202c',
         'font-size': '11px',
         'text-valign': 'bottom',
         'text-margin-y': 5,
-        'background-color': '#3182ce',
+        'background-color': 'data(color)',
+        'shape': 'data(shape)' as any,
         'width': 28,
         'height': 28,
       },
@@ -65,6 +77,14 @@ function getStyles(): Stylesheet[] {
   ];
 }
 
+function toggleLabelMode() {
+  if (!cy) return;
+  cy.nodes().forEach((node) => {
+    const nextLabel = labelMode.value === 'full' ? node.data('fullLabel') : node.data('compactLabel');
+    if (nextLabel) node.data('label', nextLabel);
+  });
+}
+
 async function loadGraphData() {
   if (!cyContainer.value) return;
   loading.value = true;
@@ -93,13 +113,17 @@ async function loadGraphData() {
 
     entities.forEach((e) => {
       const schema = typeSchemaMap.get(e.entity_type);
+      const fullLabel = getEntityDisplayName(e);
+      const compactLabel = fullLabel.length > 22 ? `${fullLabel.slice(0, 20)}…` : fullLabel;
       cyElements.push({
         data: {
           id: e.id,
-          label: e.name,
+          label: labelMode.value === 'full' ? fullLabel : compactLabel,
+          fullLabel,
+          compactLabel,
           type: 'Entity',
           subtype: e.entity_type,
-          location: e.location || 'N/A',
+          attributes: e.attributes || {},
           color: schema?.color || '#3182ce',
           shape: schema?.shape || 'ellipse',
         },
@@ -139,45 +163,7 @@ async function loadGraphData() {
     cy = cytoscape({
       container: cyContainer.value,
       elements: cyElements,
-      style: [
-        {
-          selector: 'node',
-          style: {
-            'label': 'data(label)',
-            'color': activeTheme.value === 'dark' ? '#e2e8f0' : '#1a202c',
-            'font-size': '11px',
-            'text-valign': 'bottom',
-            'text-margin-y': 5,
-            'background-color': 'data(color)',
-            'shape': 'data(shape)' as any,
-            'width': 28,
-            'height': 28,
-          },
-        },
-        {
-          selector: 'edge',
-          style: {
-            'width': 2,
-            'line-color': activeTheme.value === 'dark' ? '#4a5568' : '#cbd5e0',
-            'target-arrow-color': activeTheme.value === 'dark' ? '#4a5568' : '#cbd5e0',
-            'target-arrow-shape': 'triangle',
-            'curve-style': 'bezier',
-            'label': 'data(relation)',
-            'font-size': '9px',
-            'color': activeTheme.value === 'dark' ? '#a0aec0' : '#718096',
-            'text-rotation': 'autorotate',
-          },
-        },
-        {
-          selector: ':selected',
-          style: {
-            'border-width': 3,
-            'border-color': '#e53e3e',
-            'line-color': '#e53e3e',
-            'target-arrow-color': '#e53e3e',
-          },
-        },
-      ],
+      style: getStyles(),
       layout: { name: layoutType.value, animate: true },
     });
 
@@ -254,6 +240,11 @@ onUnmounted(() => {
           <option value="grid">Grid</option>
           <option value="cose">Force Directed (COSE)</option>
         </select>
+        <label>Labels:</label>
+        <select v-model="labelMode" @change="toggleLabelMode">
+          <option value="full">Full Schema</option>
+          <option value="compact">Compact</option>
+        </select>
         <button class="btn-refresh" @click="loadGraphData" :disabled="loading">
           {{ loading ? 'Loading...' : 'Refresh Graph' }}
         </button>
@@ -288,7 +279,7 @@ onUnmounted(() => {
 
             <div v-if="selectedElement.label" class="field">
               <span class="label">Name</span>
-              <strong>{{ selectedElement.label }}</strong>
+              <strong>{{ selectedElement.fullLabel || selectedElement.label }}</strong>
             </div>
 
             <div v-if="selectedElement.subtype" class="field">

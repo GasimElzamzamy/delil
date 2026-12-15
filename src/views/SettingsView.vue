@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { ref, onMounted } from 'vue';
+
+import { ref, computed, onMounted } from 'vue';
 import { useTheme, type ThemeMode } from '../composables/useTheme';
 import { useDb, type FieldConfig, type EntityTypeSchema } from '../composables/useDb';
 import Icon from '../components/Icon.vue';
@@ -13,7 +14,8 @@ const {
   relationTypes,
   loadRelationTypes,
   saveRelationType,
-  deleteRelationType
+  deleteRelationType,
+  formatFromTemplate,
 } = useDb();
 const activeSubTab = ref<'appearance' | 'schemas' | 'relations'>('appearance');
 const viewMode = ref<'list' | 'form'>('list');
@@ -40,6 +42,37 @@ const fieldType = ref<'text' | 'number' | 'select'>('text');
 const fieldRequired = ref(false);
 const fieldOptionsRaw = ref('');
 
+
+const labelTemplate = ref('');
+
+function insertTokenToTemplate(key: string) {
+  const token = `{${key}}`;
+  labelTemplate.value = labelTemplate.value
+    ? `${labelTemplate.value.trim()} ${token}`
+    : token;
+}
+
+const liveTemplatePreview = computed(() => {
+  const sampleAttrs: Record<string, string> = {};
+  for (const f of customFields.value) {
+    sampleAttrs[f.key] = f.options?.length ? f.options[0] : `<${f.label}>`;
+  }
+  const tempSchema = { name: typeName.value, label: typeLabel.value, fields: customFields.value };
+  return formatFromTemplate(tempSchema, sampleAttrs, typeLabel.value || 'Entity', labelTemplate.value);
+});
+
+const unknownTemplateTokens = computed(() => {
+  if (!labelTemplate.value) return [];
+  const normalize = (s: string) => s.trim().toLowerCase().replace(/[\s-]+/g, '_');
+  const valid = new Set<string>();
+  for (const f of customFields.value) {
+    valid.add(normalize(f.key));
+    valid.add(normalize(f.label));
+  }
+  const matches = [...labelTemplate.value.matchAll(/\{([^}]+)\}/g)].map((m) => m[1].trim());
+  return matches.filter((tok) => !valid.has(normalize(tok)));
+});
+
 // Interactive Option Chip Builder State
 const optionInput = ref('');
 const stagedOptions = ref<string[]>([]);
@@ -60,6 +93,7 @@ function openCreateForm() {
   editingTypeId.value = null;
   typeName.value = '';
   typeLabel.value = '';
+  labelTemplate.value = '';
   nodeShape.value = 'ellipse';
   nodeColor.value = '#3182ce';
   nodeIcon.value = 'building';
@@ -73,6 +107,7 @@ function openEditForm(schema: EntityTypeSchema) {
   editingTypeId.value = schema.id || null;
   typeName.value = schema.name;
   typeLabel.value = schema.label;
+  labelTemplate.value = schema.label_template || '';
   nodeShape.value = schema.shape || 'ellipse';
   nodeColor.value = schema.color || '#3182ce';
   nodeIcon.value = schema.icon || 'building';
@@ -119,6 +154,7 @@ async function handleSaveType() {
       nodeShape.value,
       nodeColor.value,
       nodeIcon.value,
+      labelTemplate.value,
       customFields.value
     );
     viewMode.value = 'list';
@@ -352,6 +388,33 @@ onMounted(() => {
           </ul>
         </div>
 
+        <!-- Display Name Format Builder -->
+        <div class="visual-config-box">
+          <h5>Display Name Format</h5>
+          <label>Combine custom fields using <code>{field_key}</code> placeholders (empty optional fields
+            auto-clean):</label>
+          <input v-model="labelTemplate"
+            placeholder="e.g. {first_name} {last_name}  or  {category} - {name} ({size})" />
+
+          <div v-if="customFields.length > 0" class="pill-inserter">
+            <span class="sub-label" style="margin: 0;">Insert field:</span>
+            <button v-for="f in customFields" :key="f.key" type="button" class="token-pill"
+              @click="insertTokenToTemplate(f.key)">
+              + {{ '{' + f.key + '}' }}
+            </button>
+          </div>
+
+          <div class="preview-banner">
+            <span class="sub-label" style="margin: 0;">Live Preview:</span>
+            <strong>{{ liveTemplatePreview }}</strong>
+          </div>
+
+          <div v-if="unknownTemplateTokens.length > 0" class="token-warning">
+            Unknown field placeholder(s): <code>{{unknownTemplateTokens.map(t => `{${t}}`).join(', ') }}</code> — click
+            a field pill above to insert valid keys.
+          </div>
+        </div>
+
         <div class="form-actions">
           <button type="submit" class="btn-primary">Save Entity Type Schema</button>
           <button type="button" class="btn-secondary" @click="viewMode = 'list'">Cancel</button>
@@ -454,10 +517,32 @@ onMounted(() => {
 <style scoped>
 /* Main Layout & Workspace */
 .settings-workspace {
+  width: 100%;
   max-width: 900px;
+  height: 100%;
+  overflow-y: auto;
+  padding-right: 0.4rem;
+  box-sizing: border-box;
   display: flex;
   flex-direction: column;
   gap: 1.25rem;
+}
+
+.settings-workspace::-webkit-scrollbar {
+  width: 6px;
+}
+
+.settings-workspace::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.settings-workspace::-webkit-scrollbar-thumb {
+  background: var(--border-color);
+  border-radius: 3px;
+}
+
+.settings-workspace::-webkit-scrollbar-thumb:hover {
+  background: var(--text-secondary);
 }
 
 .settings-nav {
@@ -880,6 +965,45 @@ onMounted(() => {
   padding: 0.35rem 0.75rem;
   border-radius: 4px;
   cursor: pointer;
+  font-size: 0.8rem;
+}
+
+.pill-inserter {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+}
+
+.token-pill {
+  background: var(--bg-panel);
+  border: 1px solid var(--border-color);
+  color: var(--accent-color);
+  font-family: monospace;
+  font-size: 0.78rem;
+  padding: 0.2rem 0.55rem;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.token-pill:hover {
+  border-color: var(--accent-color);
+  background: var(--bg-header);
+}
+
+.preview-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: var(--bg-panel);
+  border: 1px dashed var(--border-color);
+  padding: 0.5rem 0.75rem;
+  border-radius: 5px;
+  font-size: 0.85rem;
+}
+
+.token-warning {
+  color: #e53e3e;
   font-size: 0.8rem;
 }
 </style>

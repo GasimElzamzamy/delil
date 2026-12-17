@@ -2,7 +2,7 @@
 import { ref } from 'vue';
 import Icon from './Icon.vue';
 
-export type TabType = 'dashboard' | 'map' | 'entities' | 'relationships' | 'settings';
+export type TabType = 'dashboard' | 'map' | 'entities' | 'relationships' | 'data' | 'settings';
 
 defineProps<{
   activeTab: TabType;
@@ -22,59 +22,47 @@ const isCollapsed = ref(false);
         <Icon name="brand" size="20" class="brand-logo" />
         <span class="brand-name">Delil</span>
       </div>
-      <button 
-        class="toggle-btn" 
-        @click="isCollapsed = !isCollapsed"
-        :title="isCollapsed ? 'Expand Sidebar' : 'Collapse Sidebar'"
-      >
+      <button class="toggle-btn" @click="isCollapsed = !isCollapsed"
+        :title="isCollapsed ? 'Expand Sidebar' : 'Collapse Sidebar'">
         <Icon :name="isCollapsed ? 'chevron-right' : 'chevron-left'" size="16" />
       </button>
     </div>
 
     <nav class="nav-menu">
-      <button 
-        :class="['nav-item', { active: activeTab === 'dashboard' }]" 
-        @click="emit('select-tab', 'dashboard')"
-        :title="isCollapsed ? 'Dashboard' : ''"
-      >
+      <button :class="['nav-item', { active: activeTab === 'dashboard' }]" @click="emit('select-tab', 'dashboard')"
+        :title="isCollapsed ? 'Dashboard' : ''">
         <Icon name="dashboard" size="18" />
         <span v-if="!isCollapsed" class="label">Dashboard</span>
       </button>
 
-      <button 
-        :class="['nav-item', { active: activeTab === 'map' }]" 
-        @click="emit('select-tab', 'map')"
-        :title="isCollapsed ? 'Network Map' : ''"
-      >
+      <button :class="['nav-item', { active: activeTab === 'map' }]" @click="emit('select-tab', 'map')"
+        :title="isCollapsed ? 'Network Map' : ''">
         <Icon name="map" size="18" />
         <span v-if="!isCollapsed" class="label">Network Map</span>
       </button>
 
-      <button 
-        :class="['nav-item', { active: activeTab === 'entities' }]" 
-        @click="emit('select-tab', 'entities')"
-        :title="isCollapsed ? 'Entities' : ''"
-      >
+      <button :class="['nav-item', { active: activeTab === 'entities' }]" @click="emit('select-tab', 'entities')"
+        :title="isCollapsed ? 'Entities' : ''">
         <Icon name="entities" size="18" />
         <span v-if="!isCollapsed" class="label">Entities</span>
       </button>
 
-      <button 
-        :class="['nav-item', { active: activeTab === 'relationships' }]" 
-        @click="emit('select-tab', 'relationships')"
-        :title="isCollapsed ? 'Relationships' : ''"
-      >
+      <button :class="['nav-item', { active: activeTab === 'relationships' }]"
+        @click="emit('select-tab', 'relationships')" :title="isCollapsed ? 'Relationships' : ''">
         <Icon name="relationships" size="18" />
         <span v-if="!isCollapsed" class="label">Relationships</span>
+      </button>
+
+      <button :class="['nav-item', { active: activeTab === 'data' }]" @click="emit('select-tab', 'data')"
+        :title="isCollapsed ? 'Data & Reports' : ''">
+        <Icon name="database" size="18" />
+        <span v-if="!isCollapsed" class="label">Data & Reports</span>
       </button>
     </nav>
 
     <div class="sidebar-footer">
-      <button 
-        :class="['nav-item', { active: activeTab === 'settings' }]" 
-        @click="emit('select-tab', 'settings')"
-        :title="isCollapsed ? 'Settings' : ''"
-      >
+      <button :class="['nav-item', { active: activeTab === 'settings' }]" @click="emit('select-tab', 'settings')"
+        :title="isCollapsed ? 'Settings' : ''">
         <Icon name="settings" size="18" />
         <span v-if="!isCollapsed" class="label">Settings</span>
       </button>

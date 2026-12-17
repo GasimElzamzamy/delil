@@ -6,6 +6,7 @@ import DashboardView from './views/DashboardView.vue';
 import NetworkMapView from './views/NetworkMapView.vue';
 import EntitiesView from './views/EntitiesView.vue';
 import RelationshipsView from './views/RelationshipsView.vue';
+import DataTransferView from './views/DataTransferView.vue';
 import SettingsView from './views/SettingsView.vue';
 
 const {
@@ -93,8 +94,9 @@ onMounted(() => {
 
         <NetworkMapView v-if="activeTab === 'map'" />
         <EntitiesView v-if="activeTab === 'entities'" />
-        <SettingsView v-if="activeTab === 'settings'" />
         <RelationshipsView v-if="activeTab === 'relationships'" />
+        <DataTransferView v-if="activeTab === 'data'" />
+        <SettingsView v-if="activeTab === 'settings'" />
       </div>
     </main>
   </div>

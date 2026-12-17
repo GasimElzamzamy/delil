@@ -1,4 +1,7 @@
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::fs::File;
+use std::io::{BufRead, BufReader};
 use std::sync::Arc;
 use surrealdb::Surreal;
 use surrealdb::engine::local::{Db, SurrealKv};
@@ -61,6 +64,590 @@ pub struct RelationshipEdge {
     pub r#in: String,
     pub out: String,
     pub relation_type: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct CsvPreviewResult {
+    pub headers: Vec<String>,
+    pub sample_rows: Vec<Vec<String>>,
+    pub total_rows: usize,
+    pub delimiter: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct ImportSummary {
+    pub imported: usize,
+    pub updated: usize,
+    pub skipped: usize,
+    pub errors: Vec<String>,
+}
+
+// --- CSV Handeling ---
+fn resolve_entity_name_rust(
+    schema: &EntityTypeSchema,
+    attrs: &serde_json::Map<String, serde_json::Value>,
+) -> String {
+    if let Some(tmpl) = &schema.label_template {
+        let trimmed = tmpl.trim();
+        if !trimmed.is_empty() {
+            let mut out = trimmed.to_string();
+            for field in &schema.fields {
+                let token = format!("{{{}}}", field.key);
+                let val_str = attrs
+                    .get(&field.key)
+                    .and_then(|v| match v {
+                        serde_json::Value::String(s) => Some(s.trim().to_string()),
+                        serde_json::Value::Number(n) => Some(n.to_string()),
+                        _ => None,
+                    })
+                    .unwrap_or_default();
+                out = out.replace(&token, &val_str);
+            }
+            out = out.replace("()", "").replace("[]", "");
+            let cleaned: Vec<&str> = out.split_whitespace().collect();
+            let joined = cleaned.join(" ");
+            let stripped = joined
+                .trim_matches(|c: char| {
+                    c == '-' || c == '|' || c == '/' || c == ':' || c.is_whitespace()
+                })
+                .to_string();
+            if !stripped.is_empty() {
+                return stripped;
+            }
+        }
+    }
+
+    for field in &schema.fields {
+        if let Some(val) = attrs.get(&field.key) {
+            let s = match val {
+                serde_json::Value::String(s) => s.trim().to_string(),
+                serde_json::Value::Number(n) => n.to_string(),
+                _ => String::new(),
+            };
+            if !s.is_empty() {
+                return s;
+            }
+        }
+    }
+    schema.label.clone()
+}
+
+fn resolve_csv_delimiter(path: &str, override_delim: Option<&str>) -> u8 {
+    match override_delim {
+        Some(",") => return b',',
+        Some(";") => return b';',
+        Some("\t") | Some("tab") => return b'\t',
+        Some("|") => return b'|',
+        _ => {}
+    }
+
+    if let Ok(file) = File::open(path) {
+        let mut reader = BufReader::new(file);
+        let mut first_line = String::new();
+        if reader.read_line(&mut first_line).is_ok() {
+            let semi = first_line.matches(';').count();
+            let comma = first_line.matches(',').count();
+            let tab = first_line.matches('\t').count();
+            let pipe = first_line.matches('|').count();
+            if semi > comma && semi >= tab && semi >= pipe {
+                return b';';
+            }
+            if tab > comma && tab > semi && tab >= pipe {
+                return b'\t';
+            }
+            if pipe > comma && pipe > semi && pipe > tab {
+                return b'|';
+            }
+        }
+    }
+    b','
+}
+
+#[tauri::command]
+async fn inspect_csv_file(
+    path: String,
+    delimiter_override: Option<String>,
+) -> Result<CsvPreviewResult, String> {
+    let delimiter = resolve_csv_delimiter(&path, delimiter_override.as_deref());
+    let mut rdr = csv::ReaderBuilder::new()
+        .delimiter(delimiter)
+        .flexible(true)
+        .from_path(&path)
+        .map_err(|e| format!("Failed to open CSV: {}", e))?;
+
+    let headers: Vec<String> = rdr
+        .headers()
+        .map_err(|e| format!("Failed to read headers: {}", e))?
+        .iter()
+        .map(|h| h.trim_start_matches('\u{feff}').trim().to_string())
+        .collect();
+
+    let mut sample_rows = Vec::new();
+    let mut total_rows = 0usize;
+
+    for result in rdr.records() {
+        if let Ok(record) = result {
+            total_rows += 1;
+            if sample_rows.len() < 5 {
+                sample_rows.push(record.iter().map(|c| c.trim().to_string()).collect());
+            }
+        }
+    }
+
+    let delim_label = if delimiter == b'\t' {
+        "\\t".to_string()
+    } else {
+        (delimiter as char).to_string()
+    };
+
+    Ok(CsvPreviewResult {
+        headers,
+        sample_rows,
+        total_rows,
+        delimiter: delim_label,
+    })
+}
+
+#[tauri::command]
+async fn import_entities_csv(
+    state: State<'_, AppState>,
+    path: String,
+    entity_type: String,
+    column_mapping: HashMap<String, String>,
+    dedup_field: String,
+    dedup_mode: String,
+    unknown_option_mode: String, // "auto_add" | "clear" | "skip"
+    delimiter_override: Option<String>,
+) -> Result<ImportSummary, String> {
+    // 1. Load target EntityTypeSchema
+    let mut schema_res = state
+        .db
+        .query("SELECT type::string(id) AS id, name, label, shape, color, icon, label_template, fields FROM entity_type WHERE name = $name;")
+        .bind(("name", entity_type.clone()))
+        .await
+        .map_err(|e| e.to_string())?;
+    let schemas: Vec<EntityTypeSchema> = schema_res.take(0).unwrap_or_default();
+    let mut schema = schemas
+        .into_iter()
+        .next()
+        .ok_or_else(|| format!("Entity type '{}' not found", entity_type))?;
+
+    // 2. Load existing entities for deduplication
+    let mut existing_res = state
+        .db
+        .query("SELECT type::string(id) AS id, name, entity_type, location, attributes FROM entity WHERE entity_type = $etype;")
+        .bind(("etype", entity_type.clone()))
+        .await
+        .map_err(|e| e.to_string())?;
+    let existing_entities: Vec<EntityNode> = existing_res.take(0).unwrap_or_default();
+
+    let mut existing_index: HashMap<String, String> = HashMap::new();
+    for ent in &existing_entities {
+        let key_val = if dedup_field == "__name__" {
+            Some(ent.name.clone())
+        } else {
+            ent.attributes
+                .as_ref()
+                .and_then(|a| a.get(&dedup_field))
+                .and_then(|v| match v {
+                    serde_json::Value::String(s) => Some(s.clone()),
+                    serde_json::Value::Number(n) => Some(n.to_string()),
+                    _ => None,
+                })
+        };
+        if let (Some(kv), Some(id)) = (key_val, &ent.id) {
+            let norm = kv.trim().to_lowercase();
+            if !norm.is_empty() {
+                existing_index.insert(norm, id.clone());
+            }
+        }
+    }
+
+    // 3. Parse CSV rows
+    let delimiter = resolve_csv_delimiter(&path, delimiter_override.as_deref());
+    let mut rdr = csv::ReaderBuilder::new()
+        .delimiter(delimiter)
+        .flexible(true)
+        .from_path(&path)
+        .map_err(|e| e.to_string())?;
+
+    let headers: Vec<String> = rdr
+        .headers()
+        .map_err(|e| e.to_string())?
+        .iter()
+        .map(|h| h.trim_start_matches('\u{feff}').trim().to_string())
+        .collect();
+    let header_idx: HashMap<String, usize> = headers
+        .iter()
+        .enumerate()
+        .map(|(i, h)| (h.clone(), i))
+        .collect();
+
+    let mut summary = ImportSummary {
+        imported: 0,
+        updated: 0,
+        skipped: 0,
+        errors: Vec::new(),
+    };
+    let mut schema_options_added = false;
+
+    for (row_num, result) in rdr.records().enumerate() {
+        let line_no = row_num + 2;
+        let record = match result {
+            Ok(r) => r,
+            Err(e) => {
+                summary
+                    .errors
+                    .push(format!("Row {}: CSV parse error ({})", line_no, e));
+                summary.skipped += 1;
+                continue;
+            }
+        };
+
+        let mut attrs = serde_json::Map::new();
+        let mut row_valid = true;
+
+        for field in &mut schema.fields {
+            let raw_val = column_mapping
+                .get(&field.key)
+                .and_then(|csv_col| header_idx.get(csv_col))
+                .and_then(|&idx| record.get(idx))
+                .map(|s| s.trim().to_string())
+                .unwrap_or_default();
+
+            if raw_val.is_empty() {
+                if field.required {
+                    summary.errors.push(format!(
+                        "Row {}: Missing required field '{}'",
+                        line_no, field.label
+                    ));
+                    row_valid = false;
+                    break;
+                }
+                continue;
+            }
+
+            match field.field_type.as_str() {
+                "number" => match raw_val.parse::<f64>() {
+                    Ok(num) => {
+                        attrs.insert(field.key.clone(), serde_json::json!(num));
+                    }
+                    Err(_) => {
+                        summary.errors.push(format!(
+                            "Row {}: Invalid number '{}' for '{}'",
+                            line_no, raw_val, field.label
+                        ));
+                        row_valid = false;
+                        break;
+                    }
+                },
+                "select" => {
+                    let opts = field.options.get_or_insert_with(Vec::new);
+                    let existing_opt = opts
+                        .iter()
+                        .find(|o| o.eq_ignore_ascii_case(&raw_val))
+                        .cloned();
+
+                    if let Some(matched_opt) = existing_opt {
+                        attrs.insert(field.key.clone(), serde_json::Value::String(matched_opt));
+                    } else if unknown_option_mode == "auto_add" {
+                        opts.push(raw_val.clone());
+                        schema_options_added = true;
+                        attrs.insert(field.key.clone(), serde_json::Value::String(raw_val));
+                    } else if unknown_option_mode == "clear" {
+                        if field.required {
+                            summary.errors.push(format!(
+                                "Row {}: Required select field '{}' had unknown option '{}'",
+                                line_no, field.label, raw_val
+                            ));
+                            row_valid = false;
+                            break;
+                        }
+                        // Leave attribute blank
+                    } else {
+                        summary.errors.push(format!(
+                            "Row {}: Value '{}' not in allowed options for '{}'",
+                            line_no, raw_val, field.label
+                        ));
+                        row_valid = false;
+                        break;
+                    }
+                }
+                _ => {
+                    attrs.insert(field.key.clone(), serde_json::Value::String(raw_val));
+                }
+            }
+        }
+
+        if !row_valid {
+            summary.skipped += 1;
+            continue;
+        }
+
+        let resolved_name = resolve_entity_name_rust(&schema, &attrs);
+        let attrs_val = serde_json::Value::Object(attrs.clone());
+
+        let match_val = if dedup_field == "__name__" {
+            Some(resolved_name.clone())
+        } else {
+            attrs.get(&dedup_field).and_then(|v| match v {
+                serde_json::Value::String(s) => Some(s.clone()),
+                serde_json::Value::Number(n) => Some(n.to_string()),
+                _ => None,
+            })
+        };
+
+        let matched_id = match_val
+            .as_ref()
+            .map(|v| v.trim().to_lowercase())
+            .and_then(|norm| existing_index.get(&norm).cloned());
+
+        if let Some(target_id) = matched_id {
+            if dedup_mode == "skip" {
+                summary.skipped += 1;
+                continue;
+            } else if dedup_mode == "update" {
+                let sql = format!(
+                    "UPDATE {} SET name = $name, attributes = $attributes;",
+                    target_id
+                );
+                if let Err(e) = state
+                    .db
+                    .query(&sql)
+                    .bind(("name", resolved_name))
+                    .bind(("attributes", attrs_val))
+                    .await
+                {
+                    summary
+                        .errors
+                        .push(format!("Row {}: Update failed ({})", line_no, e));
+                    summary.skipped += 1;
+                } else {
+                    summary.updated += 1;
+                }
+                continue;
+            }
+        }
+
+        let create_sql = "CREATE ONLY entity SET name = $name, entity_type = $etype, attributes = $attributes RETURN type::string(id) AS id, name, entity_type, location, attributes;";
+        match state
+            .db
+            .query(create_sql)
+            .bind(("name", resolved_name))
+            .bind(("etype", entity_type.clone()))
+            .bind(("attributes", attrs_val))
+            .await
+        {
+            Ok(mut res) => {
+                if let Ok(Some(created)) = res.take::<Option<EntityNode>>(0) {
+                    if let (Some(kv), Some(new_id)) = (match_val, created.id) {
+                        existing_index.insert(kv.trim().to_lowercase(), new_id);
+                    }
+                }
+                summary.imported += 1;
+            }
+            Err(e) => {
+                summary
+                    .errors
+                    .push(format!("Row {}: Insert failed ({})", line_no, e));
+                summary.skipped += 1;
+            }
+        }
+    }
+
+    // 4. Persist newly discovered dropdown options back to EntityTypeSchema
+    if schema_options_added {
+        if let Some(schema_id) = &schema.id {
+            let update_schema_sql = format!("UPDATE {} SET fields = $fields;", schema_id);
+            let _ = state
+                .db
+                .query(&update_schema_sql)
+                .bind(("fields", schema.fields))
+                .await;
+        }
+    }
+
+    Ok(summary)
+}
+
+#[tauri::command]
+async fn import_relationships_csv(
+    state: State<'_, AppState>,
+    path: String,
+    delimiter_override: Option<String>,
+    relation_type: String,
+    from_column: String,
+    to_column: String,
+) -> Result<ImportSummary, String> {
+    let edge_table = relation_type.to_lowercase().replace(' ', "_");
+
+    // 1. Fetch RelationTypeSchema
+    let schema_sql = format!(
+        "SELECT type::string(id) AS id, name, label, allowed_from, allowed_to FROM relation_type:{};",
+        edge_table
+    );
+    let mut schema_res = state
+        .db
+        .query(&schema_sql)
+        .await
+        .map_err(|e| e.to_string())?;
+    let rel_schema: RelationTypeSchema = schema_res
+        .take::<Option<RelationTypeSchema>>(0)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("Relation type '{}' not found", relation_type))?;
+
+    // 2. Build lookup map of all entities (by ID and by lowercase name)
+    let mut ent_res = state
+        .db
+        .query(
+            "SELECT type::string(id) AS id, name, entity_type, location, attributes FROM entity;",
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    let all_entities: Vec<EntityNode> = ent_res.take(0).unwrap_or_default();
+
+    let mut node_lookup: HashMap<String, (String, String)> = HashMap::new(); // key -> (id, entity_type)
+    for e in all_entities {
+        if let Some(id) = e.id {
+            node_lookup.insert(id.to_lowercase(), (id.clone(), e.entity_type.clone()));
+            node_lookup.insert(e.name.trim().to_lowercase(), (id, e.entity_type));
+        }
+    }
+
+    // 3. Parse CSV rows
+    let delimiter = resolve_csv_delimiter(&path, delimiter_override.as_deref());
+    let mut rdr = csv::ReaderBuilder::new()
+        .delimiter(delimiter)
+        .flexible(true)
+        .from_path(&path)
+        .map_err(|e| e.to_string())?;
+
+    let headers: Vec<String> = rdr
+        .headers()
+        .map_err(|e| e.to_string())?
+        .iter()
+        .map(|h| h.trim_start_matches('\u{feff}').trim().to_string())
+        .collect();
+    let from_idx = headers
+        .iter()
+        .position(|h| h == &from_column)
+        .ok_or_else(|| format!("Source column '{}' not found", from_column))?;
+    let to_idx = headers
+        .iter()
+        .position(|h| h == &to_column)
+        .ok_or_else(|| format!("Target column '{}' not found", to_column))?;
+
+    let mut summary = ImportSummary {
+        imported: 0,
+        updated: 0,
+        skipped: 0,
+        errors: Vec::new(),
+    };
+
+    for (row_num, result) in rdr.records().enumerate() {
+        let line_no = row_num + 2;
+        let record = match result {
+            Ok(r) => r,
+            Err(e) => {
+                summary
+                    .errors
+                    .push(format!("Row {}: CSV parse error ({})", line_no, e));
+                summary.skipped += 1;
+                continue;
+            }
+        };
+
+        let from_raw = record.get(from_idx).unwrap_or("").trim();
+        let to_raw = record.get(to_idx).unwrap_or("").trim();
+
+        if from_raw.is_empty() || to_raw.is_empty() {
+            summary
+                .errors
+                .push(format!("Row {}: Empty source or target value", line_no));
+            summary.skipped += 1;
+            continue;
+        }
+
+        let (from_id, from_type) = match node_lookup.get(&from_raw.to_lowercase()) {
+            Some(pair) => pair.clone(),
+            None => {
+                summary.errors.push(format!(
+                    "Row {}: Source entity '{}' not found",
+                    line_no, from_raw
+                ));
+                summary.skipped += 1;
+                continue;
+            }
+        };
+
+        let (to_id, to_type) = match node_lookup.get(&to_raw.to_lowercase()) {
+            Some(pair) => pair.clone(),
+            None => {
+                summary.errors.push(format!(
+                    "Row {}: Target entity '{}' not found",
+                    line_no, to_raw
+                ));
+                summary.skipped += 1;
+                continue;
+            }
+        };
+
+        if !rel_schema.allowed_from.is_empty() && !rel_schema.allowed_from.contains(&from_type) {
+            summary.errors.push(format!(
+                "Row {}: '{}' cannot originate from type '{}'",
+                line_no, rel_schema.label, from_type
+            ));
+            summary.skipped += 1;
+            continue;
+        }
+
+        if !rel_schema.allowed_to.is_empty() && !rel_schema.allowed_to.contains(&to_type) {
+            summary.errors.push(format!(
+                "Row {}: '{}' cannot target type '{}'",
+                line_no, rel_schema.label, to_type
+            ));
+            summary.skipped += 1;
+            continue;
+        }
+
+        let check_sql = format!(
+            "SELECT type::string(id) AS id FROM {} WHERE in = type::thing($from) AND out = type::thing($to);",
+            edge_table
+        );
+        let mut check_res = state
+            .db
+            .query(&check_sql)
+            .bind(("from", from_id.clone()))
+            .bind(("to", to_id.clone()))
+            .await
+            .map_err(|e| e.to_string())?;
+        let existing: Vec<RelationshipEdge> = check_res.take(0).unwrap_or_default();
+
+        if !existing.is_empty() {
+            summary.skipped += 1;
+            continue;
+        }
+
+        let relate_sql = format!(
+            "RELATE {} -> {} -> {} SET relation_type = $rel;",
+            from_id, edge_table, to_id
+        );
+        if let Err(e) = state
+            .db
+            .query(&relate_sql)
+            .bind(("rel", relation_type.clone()))
+            .await
+        {
+            summary
+                .errors
+                .push(format!("Row {}: Link failed ({})", line_no, e));
+            summary.skipped += 1;
+        } else {
+            summary.imported += 1;
+        }
+    }
+
+    Ok(summary)
 }
 
 // --- ENTITY TYPE CRUD COMMANDS ---
@@ -515,6 +1102,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let handle = app.handle().clone();
             tauri::async_runtime::block_on(async move {
@@ -565,6 +1153,9 @@ pub fn run() {
             save_relation_type,
             fetch_relation_types,
             delete_relation_type,
+            inspect_csv_file,
+            import_entities_csv,
+            import_relationships_csv
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

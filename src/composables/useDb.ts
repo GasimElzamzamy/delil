@@ -1,6 +1,20 @@
 import { invoke } from "@tauri-apps/api/core";
 import { ref } from "vue";
 
+export interface CsvPreviewResult {
+    headers: string[];
+    sample_rows: string[][];
+    total_rows: number;
+    delimiter: string;
+}
+
+export interface ImportSummary {
+    imported: number;
+    updated: number;
+    skipped: number;
+    errors: string[];
+}
+
 export interface FieldConfig {
     key: string;
     label: string;
@@ -59,6 +73,56 @@ const relationTypes = ref<RelationTypeSchema[]>([]);
 const loading = ref(false);
 
 export function useDb() {
+    async function inspectCsvFile(
+        path: string,
+        delimiterOverride?: string
+    ): Promise<CsvPreviewResult> {
+        return await invoke<CsvPreviewResult>("inspect_csv_file", {
+            path,
+            delimiterOverride: delimiterOverride && delimiterOverride !== "auto" ? delimiterOverride : null,
+        });
+    }
+
+    async function importEntitiesCsv(
+        path: string,
+        entityType: string,
+        columnMapping: Record<string, string>,
+        dedupField: string,
+        dedupMode: "skip" | "update" | "allow",
+        unknownOptionMode: "auto_add" | "clear" | "skip",
+        delimiterOverride?: string
+    ): Promise<ImportSummary> {
+        const res = await invoke<ImportSummary>("import_entities_csv", {
+            path,
+            entityType,
+            columnMapping,
+            dedupField,
+            dedupMode,
+            unknownOptionMode,
+            delimiterOverride: delimiterOverride && delimiterOverride !== "auto" ? delimiterOverride : null,
+        });
+        await Promise.all([loadEntities(), loadEntityTypes()]);
+        return res;
+    }
+
+    async function importRelationshipsCsv(
+        path: string,
+        relationType: string,
+        fromColumn: string,
+        toColumn: string,
+        delimiterOverride?: string
+    ): Promise<ImportSummary> {
+        const res = await invoke<ImportSummary>("import_relationships_csv", {
+            path,
+            relationType,
+            fromColumn,
+            toColumn,
+            delimiterOverride: delimiterOverride && delimiterOverride !== "auto" ? delimiterOverride : null,
+        });
+        await loadRelationships();
+        return res;
+    }
+
     async function loadEntityTypes() {
         try {
             entityTypes.value = await invoke<EntityTypeSchema[]>("fetch_entity_types");
@@ -289,5 +353,8 @@ export function useDb() {
         deleteRelationType,
         formatFromTemplate,
         getEntityDisplayName,
+        inspectCsvFile,
+        importEntitiesCsv,
+        importRelationshipsCsv
     };
 }

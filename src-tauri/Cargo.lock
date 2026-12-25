@@ -1265,6 +1265,7 @@ name = "delil"
 version = "0.1.0"
 dependencies = [
  "csv",
+ "encoding_rs",
  "rust_xlsxwriter",
  "serde",
  "serde_json",

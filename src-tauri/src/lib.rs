@@ -162,7 +162,7 @@ fn resolve_entity_name_rust(
     schema.label.clone()
 }
 
-fn resolve_csv_delimiter(path: &str, override_delim: Option<&str>) -> u8 {
+fn resolve_csv_delimiter_from_text(content: &str, override_delim: Option<&str>) -> u8 {
     match override_delim {
         Some(",") => return b',',
         Some(";") => return b';',
@@ -171,26 +171,38 @@ fn resolve_csv_delimiter(path: &str, override_delim: Option<&str>) -> u8 {
         _ => {}
     }
 
-    if let Ok(file) = File::open(path) {
-        let mut reader = BufReader::new(file);
-        let mut first_line = String::new();
-        if reader.read_line(&mut first_line).is_ok() {
-            let semi = first_line.matches(';').count();
-            let comma = first_line.matches(',').count();
-            let tab = first_line.matches('\t').count();
-            let pipe = first_line.matches('|').count();
-            if semi > comma && semi >= tab && semi >= pipe {
-                return b';';
-            }
-            if tab > comma && tab > semi && tab >= pipe {
-                return b'\t';
-            }
-            if pipe > comma && pipe > semi && pipe > tab {
-                return b'|';
-            }
+    if let Some(first_line) = content.lines().next() {
+        let semi = first_line.matches(';').count();
+        let comma = first_line.matches(',').count();
+        let tab = first_line.matches('\t').count();
+        let pipe = first_line.matches('|').count();
+        if semi > comma && semi >= tab && semi >= pipe {
+            return b';';
+        }
+        if tab > comma && tab > semi && tab >= pipe {
+            return b'\t';
+        }
+        if pipe > comma && pipe > semi && pipe > tab {
+            return b'|';
         }
     }
     b','
+}
+
+fn read_csv_text(path: &str) -> Result<String, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("Failed to read CSV file: {}", e))?;
+
+    // Strip UTF-8 BOM if present
+    let content_bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&bytes);
+
+    // 1. Try strict UTF-8 first
+    if let Ok(text) = std::str::from_utf8(content_bytes) {
+        return Ok(text.to_string());
+    }
+
+    // 2. Fallback to Windows-1254 (Turkish legacy Excel/CSV encoding)
+    let (decoded, _, _) = encoding_rs::WINDOWS_1254.decode(content_bytes);
+    Ok(decoded.into_owned())
 }
 
 #[tauri::command]
@@ -198,12 +210,12 @@ async fn inspect_csv_file(
     path: String,
     delimiter_override: Option<String>,
 ) -> Result<CsvPreviewResult, String> {
-    let delimiter = resolve_csv_delimiter(&path, delimiter_override.as_deref());
+    let content = read_csv_text(&path)?;
+    let delimiter = resolve_csv_delimiter_from_text(&content, delimiter_override.as_deref());
     let mut rdr = csv::ReaderBuilder::new()
         .delimiter(delimiter)
         .flexible(true)
-        .from_path(&path)
-        .map_err(|e| format!("Failed to open CSV: {}", e))?;
+        .from_reader(content.as_bytes());
 
     let headers: Vec<String> = rdr
         .headers()
@@ -294,12 +306,12 @@ async fn import_entities_csv(
     }
 
     // 3. Parse CSV rows
-    let delimiter = resolve_csv_delimiter(&path, delimiter_override.as_deref());
+    let content = read_csv_text(&path)?;
+    let delimiter = resolve_csv_delimiter_from_text(&content, delimiter_override.as_deref());
     let mut rdr = csv::ReaderBuilder::new()
         .delimiter(delimiter)
         .flexible(true)
-        .from_path(&path)
-        .map_err(|e| e.to_string())?;
+        .from_reader(content.as_bytes());
 
     let headers: Vec<String> = rdr
         .headers()
@@ -545,12 +557,12 @@ async fn import_relationships_csv(
     }
 
     // 3. Parse CSV rows
-    let delimiter = resolve_csv_delimiter(&path, delimiter_override.as_deref());
+    let content = read_csv_text(&path)?;
+    let delimiter = resolve_csv_delimiter_from_text(&content, delimiter_override.as_deref());
     let mut rdr = csv::ReaderBuilder::new()
         .delimiter(delimiter)
         .flexible(true)
-        .from_path(&path)
-        .map_err(|e| e.to_string())?;
+        .from_reader(content.as_bytes());
 
     let headers: Vec<String> = rdr
         .headers()

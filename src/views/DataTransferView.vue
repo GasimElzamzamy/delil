@@ -1,11 +1,13 @@
 <script setup lang="ts">
 
 import { ref, computed, watch, onMounted } from 'vue';
-import { open } from '@tauri-apps/plugin-dialog';
+import { open, save } from '@tauri-apps/plugin-dialog';
 import {
     useDb,
     type CsvPreviewResult,
     type ImportSummary,
+    type BackupSummary,
+    type RestoreSummary
 } from '../composables/useDb';
 
 const {
@@ -17,6 +19,8 @@ const {
     inspectCsvFile,
     importEntitiesCsv,
     importRelationshipsCsv,
+    exportBackup,
+    importBackup
 } = useDb();
 
 const activeSubTab = ref<'import' | 'backup' | 'reports'>('import');
@@ -87,6 +91,60 @@ const mappedPreviewRows = computed(() => {
 
 const delimiterChoice = ref<'auto' | ',' | ';' | '\t' | '|'>('auto');
 const unknownOptionMode = ref<'auto_add' | 'clear' | 'skip'>('auto_add');
+
+const backingUp = ref(false);
+const restoring = ref(false);
+const lastBackup = ref<BackupSummary | null>(null);
+const lastRestore = ref<RestoreSummary | null>(null);
+
+
+function formatBytes(bytes: number): string {
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+async function handleExportBackup() {
+    const today = new Date().toISOString().slice(0, 10);
+    const filePath = await save({
+        defaultPath: `delil_backup_${today}.surql`,
+        filters: [{ name: 'SurrealQL Backup', extensions: ['surql'] }],
+    });
+    if (!filePath) return;
+
+    backingUp.value = true;
+    lastBackup.value = null;
+    try {
+        lastBackup.value = await exportBackup(filePath);
+    } catch (err) {
+        alert(`Backup failed: ${err}`);
+    } finally {
+        backingUp.value = false;
+    }
+}
+
+async function handleRestoreBackup() {
+    const filePath = await open({
+        multiple: false,
+        filters: [{ name: 'SurrealQL Backup', extensions: ['surql'] }],
+    });
+    if (!filePath || typeof filePath !== 'string') return;
+
+    const confirmed = confirm(
+        'Restore database from this backup?\n\nA safety snapshot of your current database will be saved automatically before importing.'
+    );
+    if (!confirmed) return;
+
+    restoring.value = true;
+    lastRestore.value = null;
+    try {
+        lastRestore.value = await importBackup(filePath);
+    } catch (err) {
+        alert(`Restore failed: ${err}`);
+    } finally {
+        restoring.value = false;
+    }
+}
 
 async function reloadCsvInspection() {
     if (!selectedFilePath.value) return;
@@ -348,12 +406,48 @@ onMounted(() => {
             </div>
         </div>
 
-        <!-- PLACEHOLDERS FOR MILESTONES 2 & 3 -->
+        <!-- TAB 2: BACKUP & RESTORE -->
         <div v-else-if="activeSubTab === 'backup'" class="section-card">
-            <h3>Full Database Backup & Restore</h3>
-            <p class="muted">Milestone 2: One-click .surql snapshot export and safe restore.</p>
+            <div class="section-header">
+                <div>
+                    <h3>Full Database Backup & Restore</h3>
+                    <p>Export or restore all entity schemas, relation types, nodes, and edges as a single
+                        <code>.surql</code>
+                        snapshot.
+                    </p>
+                </div>
+            </div>
+
+            <div class="form-row">
+                <div class="mapping-box">
+                    <h4>Export Snapshot</h4>
+                    <p class="muted">Saves a complete human-readable copy of your database to disk.</p>
+                    <button class="btn-primary" :disabled="backingUp" @click="handleExportBackup">
+                        {{ backingUp ? 'Exporting...' : 'Export Backup (.surql)' }}
+                    </button>
+                    <div v-if="lastBackup" class="summary-card">
+                        <span class="stat-ok">Backup Saved ({{ formatBytes(lastBackup.bytes) }})</span>
+                        <code>{{ lastBackup.path }}</code>
+                    </div>
+                </div>
+
+                <div class="mapping-box">
+                    <h4>Restore Snapshot</h4>
+                    <p class="muted">Imports a <code>.surql</code> backup. A timestamped safety snapshot is written
+                        automatically first.</p>
+                    <button class="btn-danger-outline" :disabled="restoring" @click="handleRestoreBackup">
+                        {{ restoring ? 'Restoring...' : 'Restore from Backup' }}
+                    </button>
+                    <div v-if="lastRestore" class="summary-card">
+                        <span class="stat-ok">Restore Complete</span>
+                        <span class="muted">Safety snapshot saved at:</span>
+                        <code>{{ lastRestore.safety_backup_path }}</code>
+                    </div>
+                </div>
+            </div>
         </div>
 
+        <!-- PLACEHOLDERS FOR MILESTONE 3 -->
         <div v-else class="section-card">
             <h3>Filtered Research Reports</h3>
             <p class="muted">Milestone 3: Multi-filter entity & graph query builder with CSV and Excel (.xlsx) export.
@@ -603,6 +697,26 @@ code {
 }
 
 .btn-primary:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+}
+
+.btn-danger-outline {
+    background: transparent;
+    color: #e53e3e;
+    border: 1px solid #e53e3e;
+    padding: 0.65rem 1.2rem;
+    border-radius: 6px;
+    cursor: pointer;
+    font-weight: 600;
+    width: fit-content;
+}
+
+.btn-danger-outline:hover:not(:disabled) {
+    background: rgba(229, 62, 62, 0.12);
+}
+
+.btn-danger-outline:disabled {
     opacity: 0.6;
     cursor: not-allowed;
 }

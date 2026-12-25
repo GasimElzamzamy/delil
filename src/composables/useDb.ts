@@ -65,6 +65,16 @@ export interface RelationshipEdge {
     relation_type?: string;
 }
 
+export interface BackupSummary {
+    path: string;
+    bytes: number;
+}
+
+export interface RestoreSummary {
+    restored_from: string;
+    safety_backup_path: string;
+}
+
 const entities = ref<EntityNode[]>([]);
 const people = ref<PersonNode[]>([]);
 const relationships = ref<RelationshipEdge[]>([]);
@@ -327,6 +337,22 @@ export function useDb() {
         await loadRelationships();
     }
 
+    async function exportBackup(path: string): Promise<BackupSummary> {
+        return await invoke<BackupSummary>("export_backup", { path });
+    }
+
+    async function importBackup(path: string): Promise<RestoreSummary> {
+        const res = await invoke<RestoreSummary>("import_backup", { path });
+        await Promise.all([
+            loadEntityTypes(),
+            loadRelationTypes(),
+            loadEntities(),
+            loadPeople(),
+            loadRelationships(),
+        ]);
+        return res;
+    }
+
     return {
         entities,
         people,
@@ -355,6 +381,8 @@ export function useDb() {
         getEntityDisplayName,
         inspectCsvFile,
         importEntitiesCsv,
-        importRelationshipsCsv
+        importRelationshipsCsv,
+        exportBackup,
+        importBackup,
     };
 }

@@ -3,9 +3,23 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 use surrealdb::Surreal;
 use surrealdb::engine::local::{Db, SurrealKv};
-use tauri::{Manager, State};
+use tauri::Manager;
+use tauri::State;
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct BackupSummary {
+    pub path: String,
+    pub bytes: u64,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct RestoreSummary {
+    pub restored_from: String,
+    pub safety_backup_path: String,
+}
 
 pub struct AppState {
     pub db: Arc<Surreal<Db>>,
@@ -1097,6 +1111,63 @@ async fn update_relationship(
     Ok("Relationship updated successfully".into())
 }
 
+#[tauri::command]
+async fn export_backup(state: State<'_, AppState>, path: String) -> Result<BackupSummary, String> {
+    state
+        .db
+        .export(&path)
+        .await
+        .map_err(|e| format!("Backup export failed: {}", e))?;
+
+    let bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+    Ok(BackupSummary { path, bytes })
+}
+
+#[tauri::command]
+async fn import_backup(
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
+    path: String,
+) -> Result<RestoreSummary, String> {
+    if !std::path::Path::new(&path).exists() {
+        return Err("Selected backup file does not exist.".into());
+    }
+
+    // 1. Write a safety snapshot before restoring
+    let backup_dir = app
+        .path()
+        .app_local_data_dir()
+        .map_err(|e| format!("Failed to resolve app data dir: {}", e))?
+        .join("safety_backups");
+
+    std::fs::create_dir_all(&backup_dir)
+        .map_err(|e| format!("Failed to create safety backup folder: {}", e))?;
+
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+
+    let safety_path = backup_dir.join(format!("pre_restore_{}.surql", ts));
+    state
+        .db
+        .export(&safety_path)
+        .await
+        .map_err(|e| format!("Safety snapshot failed (restore aborted): {}", e))?;
+
+    // 2. Import the selected .surql snapshot
+    state
+        .db
+        .import(&path)
+        .await
+        .map_err(|e| format!("Backup restore failed: {}", e))?;
+
+    Ok(RestoreSummary {
+        restored_from: path,
+        safety_backup_path: safety_path.to_string_lossy().to_string(),
+    })
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -1155,7 +1226,9 @@ pub fn run() {
             delete_relation_type,
             inspect_csv_file,
             import_entities_csv,
-            import_relationships_csv
+            import_relationships_csv,
+            export_backup,
+            import_backup
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

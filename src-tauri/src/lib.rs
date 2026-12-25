@@ -96,6 +96,22 @@ pub struct ImportSummary {
     pub errors: Vec<String>,
 }
 
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct ReportExportPayload {
+    pub headers: Vec<String>,
+    pub rows: Vec<Vec<String>>,
+    pub include_edges_sheet: bool,
+    pub edge_headers: Vec<String>,
+    pub edge_rows: Vec<Vec<String>>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct ExportSummary {
+    pub path: String,
+    pub row_count: usize,
+    pub edge_count: usize,
+}
+
 // --- CSV Handeling ---
 fn resolve_entity_name_rust(
     schema: &EntityTypeSchema,
@@ -1168,6 +1184,113 @@ async fn import_backup(
     })
 }
 
+#[tauri::command]
+async fn export_report_csv(
+    path: String,
+    payload: ReportExportPayload,
+) -> Result<ExportSummary, String> {
+    use std::io::Write;
+
+    let mut file = File::create(&path).map_err(|e| format!("Failed to create CSV file: {}", e))?;
+    // Write UTF-8 BOM so Excel opens Turkish/Arabic characters correctly
+    file.write_all(&[0xEF, 0xBB, 0xBF])
+        .map_err(|e| format!("Failed to write UTF-8 BOM: {}", e))?;
+
+    let mut wtr = csv::WriterBuilder::new().from_writer(file);
+    wtr.write_record(&payload.headers)
+        .map_err(|e| format!("Failed to write headers: {}", e))?;
+
+    for row in &payload.rows {
+        wtr.write_record(row)
+            .map_err(|e| format!("Failed to write row: {}", e))?;
+    }
+
+    wtr.flush()
+        .map_err(|e| format!("Failed to flush CSV: {}", e))?;
+
+    Ok(ExportSummary {
+        path,
+        row_count: payload.rows.len(),
+        edge_count: 0,
+    })
+}
+
+#[tauri::command]
+async fn export_report_xlsx(
+    path: String,
+    payload: ReportExportPayload,
+) -> Result<ExportSummary, String> {
+    use rust_xlsxwriter::{Format, Workbook};
+
+    let mut workbook = Workbook::new();
+    let header_format = Format::new().set_bold();
+
+    // Sheet 1: Filtered Entities
+    let sheet = workbook.add_worksheet();
+    sheet
+        .set_name("Filtered Entities")
+        .map_err(|e| e.to_string())?;
+
+    for (col, h) in payload.headers.iter().enumerate() {
+        sheet
+            .write_with_format(0, col as u16, h, &header_format)
+            .map_err(|e| e.to_string())?;
+    }
+
+    for (r_idx, row) in payload.rows.iter().enumerate() {
+        for (c_idx, val) in row.iter().enumerate() {
+            // Write numeric strings as real Excel numbers when possible
+            if let Ok(num) = val.parse::<f64>() {
+                if !val.trim().is_empty() && !val.starts_with('0') {
+                    sheet
+                        .write_number((r_idx + 1) as u32, c_idx as u16, num)
+                        .map_err(|e| e.to_string())?;
+                    continue;
+                }
+            }
+            sheet
+                .write_string((r_idx + 1) as u32, c_idx as u16, val)
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    sheet.autofit();
+
+    // Optional Sheet 2: Relationships between filtered entities
+    let mut written_edges = 0usize;
+    if payload.include_edges_sheet && !payload.edge_headers.is_empty() {
+        let edge_sheet = workbook.add_worksheet();
+        edge_sheet
+            .set_name("Relationships")
+            .map_err(|e| e.to_string())?;
+
+        for (col, h) in payload.edge_headers.iter().enumerate() {
+            edge_sheet
+                .write_with_format(0, col as u16, h, &header_format)
+                .map_err(|e| e.to_string())?;
+        }
+
+        for (r_idx, row) in payload.edge_rows.iter().enumerate() {
+            for (c_idx, val) in row.iter().enumerate() {
+                edge_sheet
+                    .write_string((r_idx + 1) as u32, c_idx as u16, val)
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        edge_sheet.autofit();
+        written_edges = payload.edge_rows.len();
+    }
+
+    workbook
+        .save(&path)
+        .map_err(|e| format!("Failed to save Excel workbook: {}", e))?;
+
+    Ok(ExportSummary {
+        path,
+        row_count: payload.rows.len(),
+        edge_count: written_edges,
+    })
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -1228,7 +1351,9 @@ pub fn run() {
             import_entities_csv,
             import_relationships_csv,
             export_backup,
-            import_backup
+            import_backup,
+            export_report_csv,
+            export_report_xlsx
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

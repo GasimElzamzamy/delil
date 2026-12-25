@@ -75,6 +75,20 @@ export interface RestoreSummary {
     safety_backup_path: string;
 }
 
+export interface ReportExportPayload {
+    headers: string[];
+    rows: string[][];
+    include_edges_sheet: boolean;
+    edge_headers: string[];
+    edge_rows: string[][];
+}
+
+export interface ExportSummary {
+    path: string;
+    row_count: number;
+    edge_count: number;
+}
+
 const entities = ref<EntityNode[]>([]);
 const people = ref<PersonNode[]>([]);
 const relationships = ref<RelationshipEdge[]>([]);
@@ -353,6 +367,14 @@ export function useDb() {
         return res;
     }
 
+    async function exportReportCsv(path: string, payload: ReportExportPayload): Promise<ExportSummary> {
+        return await invoke<ExportSummary>("export_report_csv", { path, payload });
+    }
+
+    async function exportReportXlsx(path: string, payload: ReportExportPayload): Promise<ExportSummary> {
+        return await invoke<ExportSummary>("export_report_xlsx", { path, payload });
+    }
+
     return {
         entities,
         people,
@@ -384,5 +406,7 @@ export function useDb() {
         importRelationshipsCsv,
         exportBackup,
         importBackup,
+        exportReportCsv,
+        exportReportXlsx
     };
 }

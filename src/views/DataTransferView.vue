@@ -7,10 +7,16 @@ import {
     type CsvPreviewResult,
     type ImportSummary,
     type BackupSummary,
-    type RestoreSummary
+    type RestoreSummary,
+    type ExportSummary
 } from '../composables/useDb';
 
 const {
+    entities,
+    relationships,
+    loadEntities,
+    loadRelationships,
+    getEntityDisplayName,
     entityTypes,
     relationTypes,
     loadEntityTypes,
@@ -20,8 +26,207 @@ const {
     importEntitiesCsv,
     importRelationshipsCsv,
     exportBackup,
-    importBackup
+    importBackup,
+    exportReportCsv,
+    exportReportXlsx
 } = useDb();
+
+interface FilterRule {
+    field: string;
+    operator: 'contains' | 'equals' | 'not_equals' | 'gt' | 'lt' | 'is_empty' | 'is_not_empty';
+    value: string;
+}
+
+const reportEntityType = ref<string>('__all__');
+const filterRules = ref<FilterRule[]>([]);
+const relFilterType = ref<string>('');
+const relFilterDirection = ref<'any' | 'outgoing' | 'incoming'>('any');
+const selectedColumns = ref<string[]>(['__name__', '__type__']);
+const includeEdgesSheet = ref(true);
+const exportingReport = ref(false);
+const lastExport = ref<ExportSummary | null>(null);
+
+const reportEntitySchema = computed(() =>
+    reportEntityType.value === '__all__'
+        ? undefined
+        : entityTypes.value.find((t) => t.name === reportEntityType.value)
+);
+
+const availableReportFields = computed(() => {
+    const base = [
+        { key: '__id__', label: 'Database ID' },
+        { key: '__name__', label: 'Display Name' },
+        { key: '__type__', label: 'Entity Type' },
+    ];
+    if (reportEntitySchema.value) {
+        return [
+            ...base,
+            ...reportEntitySchema.value.fields.map((f) => ({ key: f.key, label: f.label })),
+            { key: '__connections__', label: 'Connected Neighbors' },
+        ];
+    }
+    // Union of all attribute keys across entity types when viewing All
+    const seen = new Set<string>();
+    const dynamic: { key: string; label: string }[] = [];
+    for (const t of entityTypes.value) {
+        for (const f of t.fields) {
+            if (!seen.has(f.key)) {
+                seen.add(f.key);
+                dynamic.push({ key: f.key, label: f.label });
+            }
+        }
+    }
+    return [...base, ...dynamic, { key: '__connections__', label: 'Connected Neighbors' }];
+});
+
+watch(reportEntityType, () => {
+    filterRules.value = [];
+    if (reportEntitySchema.value) {
+        selectedColumns.value = [
+            '__name__',
+            ...reportEntitySchema.value.fields.map((f) => f.key),
+        ];
+    } else {
+        selectedColumns.value = ['__name__', '__type__'];
+    }
+});
+
+function addFilterRule() {
+    const defaultField = reportEntitySchema.value?.fields[0]?.key || '__name__';
+    filterRules.value.push({ field: defaultField, operator: 'contains', value: '' });
+}
+
+function removeFilterRule(idx: number) {
+    filterRules.value.splice(idx, 1);
+}
+
+const entityNameById = computed(() => {
+    const map = new Map<string, string>();
+    for (const e of entities.value) {
+        if (e.id) map.set(e.id, getEntityDisplayName(e));
+    }
+    return map;
+});
+
+function getFieldValue(entity: any, key: string): string {
+    if (key === '__id__') return entity.id || '';
+    if (key === '__name__') return getEntityDisplayName(entity);
+    if (key === '__type__') return entity.entity_type || '';
+    if (key === '__connections__') {
+        const connected = relationships.value
+            .filter((r) => r.in === entity.id || r.out === entity.id)
+            .map((r) => {
+                const otherId = r.in === entity.id ? r.out : r.in;
+                const dir = r.in === entity.id ? '->' : '<-';
+                return `${dir} ${r.relation_type}: ${entityNameById.value.get(otherId) || otherId}`;
+            });
+        return connected.join(' | ');
+    }
+    const raw = entity.attributes?.[key];
+    return raw !== null && raw !== undefined ? String(raw) : '';
+}
+
+const filteredReportEntities = computed(() => {
+    return entities.value.filter((ent) => {
+        if (reportEntityType.value !== '__all__' && ent.entity_type !== reportEntityType.value) {
+            return false;
+        }
+
+        // Graph traversal filter
+        if (relFilterType.value) {
+            const hasEdge = relationships.value.some((r) => {
+                if (r.relation_type !== relFilterType.value) return false;
+                if (relFilterDirection.value === 'outgoing') return r.in === ent.id;
+                if (relFilterDirection.value === 'incoming') return r.out === ent.id;
+                return r.in === ent.id || r.out === ent.id;
+            });
+            if (!hasEdge) return false;
+        }
+
+        // Attribute filter rules
+        for (const rule of filterRules.value) {
+            const val = getFieldValue(ent, rule.field);
+            const vLower = val.toLowerCase();
+            const targetLower = rule.value.trim().toLowerCase();
+
+            if (rule.operator === 'is_empty' && val.trim() !== '') return false;
+            if (rule.operator === 'is_not_empty' && val.trim() === '') return false;
+            if (rule.operator === 'contains' && !vLower.includes(targetLower)) return false;
+            if (rule.operator === 'equals' && vLower !== targetLower) return false;
+            if (rule.operator === 'not_equals' && vLower === targetLower) return false;
+            if (rule.operator === 'gt') {
+                const a = parseFloat(val);
+                const b = parseFloat(rule.value);
+                if (Number.isNaN(a) || Number.isNaN(b) || !(a > b)) return false;
+            }
+            if (rule.operator === 'lt') {
+                const a = parseFloat(val);
+                const b = parseFloat(rule.value);
+                if (Number.isNaN(a) || Number.isNaN(b) || !(a < b)) return false;
+            }
+        }
+
+        return true;
+    });
+});
+
+function buildReportPayload() {
+    const fieldLabelMap = new Map(availableReportFields.value.map((f) => [f.key, f.label]));
+    const headers = selectedColumns.value.map((k) => fieldLabelMap.get(k) || k);
+    const rows = filteredReportEntities.value.map((ent) =>
+        selectedColumns.value.map((k) => getFieldValue(ent, k))
+    );
+
+    const filteredIds = new Set(filteredReportEntities.value.map((e) => e.id).filter(Boolean));
+    const edgeRows = relationships.value
+        .filter((r) => filteredIds.has(r.in) || filteredIds.has(r.out))
+        .map((r) => [
+            r.id || '',
+            entityNameById.value.get(r.in) || r.in,
+            r.relation_type || '',
+            entityNameById.value.get(r.out) || r.out,
+        ]);
+
+    return {
+        headers,
+        rows,
+        include_edges_sheet: includeEdgesSheet.value,
+        edge_headers: ['Edge ID', 'From', 'Relation', 'To'],
+        edge_rows: edgeRows,
+    };
+}
+
+async function handleExportReport(format: 'csv' | 'xlsx') {
+    if (selectedColumns.value.length === 0) {
+        alert('Select at least one column to export.');
+        return;
+    }
+
+    const today = new Date().toISOString().slice(0, 10);
+    const ext = format === 'xlsx' ? 'xlsx' : 'csv';
+    const filePath = await save({
+        defaultPath: `delil_report_${today}.${ext}`,
+        filters: [{
+            name: format === 'xlsx' ? 'Excel Workbook' : 'CSV (UTF-8)',
+            extensions: [ext],
+        }],
+    });
+    if (!filePath) return;
+
+    exportingReport.value = true;
+    lastExport.value = null;
+    try {
+        const payload = buildReportPayload();
+        lastExport.value =
+            format === 'xlsx'
+                ? await exportReportXlsx(filePath, payload)
+                : await exportReportCsv(filePath, payload);
+    } catch (err) {
+        alert(`Export failed: ${err}`);
+    } finally {
+        exportingReport.value = false;
+    }
+}
 
 const activeSubTab = ref<'import' | 'backup' | 'reports'>('import');
 
@@ -213,6 +418,8 @@ async function runImport() {
 onMounted(() => {
     loadEntityTypes();
     loadRelationTypes();
+    loadEntities();
+    loadRelationships();
 });
 </script>
 
@@ -447,11 +654,138 @@ onMounted(() => {
             </div>
         </div>
 
-        <!-- PLACEHOLDERS FOR MILESTONE 3 -->
+        <!-- TAB 3: FILTERED RESEARCH REPORTS -->
         <div v-else class="section-card">
-            <h3>Filtered Research Reports</h3>
-            <p class="muted">Milestone 3: Multi-filter entity & graph query builder with CSV and Excel (.xlsx) export.
-            </p>
+            <div class="section-header">
+                <div>
+                    <h3>Filtered Research Reports</h3>
+                    <p>Filter entities by attributes or graph connections, choose columns, and export to UTF-8 CSV or
+                        Excel
+                        (<code>.xlsx</code>).</p>
+                </div>
+                <span class="badge">{{ filteredReportEntities.length }} matching rows</span>
+            </div>
+
+            <!-- Scope & Graph Filter -->
+            <div class="form-row">
+                <div class="field-group">
+                    <label>Entity Type Scope</label>
+                    <select v-model="reportEntityType">
+                        <option value="__all__">All Entity Types</option>
+                        <option v-for="t in entityTypes" :key="t.id" :value="t.name">
+                            {{ t.label }} ({{ t.name }})
+                        </option>
+                    </select>
+                </div>
+
+                <div class="field-group">
+                    <label>Graph Filter (Optional Relation)</label>
+                    <div style="display: flex; gap: 0.5rem;">
+                        <select v-model="relFilterType">
+                            <option value="">Any / No Relation Filter</option>
+                            <option v-for="r in relationTypes" :key="r.id" :value="r.name">
+                                {{ r.label }}
+                            </option>
+                        </select>
+                        <select v-if="relFilterType" v-model="relFilterDirection" style="width: 140px;">
+                            <option value="any">Any Dir</option>
+                            <option value="outgoing">Outgoing →</option>
+                            <option value="incoming">Incoming ←</option>
+                        </select>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Attribute Filter Rules -->
+            <div class="mapping-box">
+                <div style="display: flex; justify-content: space-between; align-items: center;">
+                    <h4>Attribute Filters</h4>
+                    <button type="button" class="btn-secondary-sm" @click="addFilterRule">+ Add Filter</button>
+                </div>
+
+                <p v-if="filterRules.length === 0" class="muted">No attribute filters applied — showing all matching
+                    entities.
+                </p>
+
+                <div v-for="(rule, idx) in filterRules" :key="idx" class="filter-row">
+                    <select v-model="rule.field">
+                        <option v-for="f in availableReportFields" :key="f.key" :value="f.key">
+                            {{ f.label }}
+                        </option>
+                    </select>
+                    <select v-model="rule.operator">
+                        <option value="contains">Contains</option>
+                        <option value="equals">Equals</option>
+                        <option value="not_equals">Not Equals</option>
+                        <option value="gt">&gt; Greater Than</option>
+                        <option value="lt">&lt; Less Than</option>
+                        <option value="is_empty">Is Empty</option>
+                        <option value="is_not_empty">Is Not Empty</option>
+                    </select>
+                    <input v-if="rule.operator !== 'is_empty' && rule.operator !== 'is_not_empty'" v-model="rule.value"
+                        placeholder="Filter value..." />
+                    <span v-else class="muted">—</span>
+                    <button type="button" class="btn-remove-sm" @click="removeFilterRule(idx)">×</button>
+                </div>
+            </div>
+
+            <!-- Column Picker -->
+            <div class="mapping-box">
+                <h4>Export Columns</h4>
+                <div class="column-checks">
+                    <label v-for="f in availableReportFields" :key="f.key" class="check-pill">
+                        <input type="checkbox" :value="f.key" v-model="selectedColumns" />
+                        <span>{{ f.label }}</span>
+                    </label>
+                </div>
+                <label class="check-inline">
+                    <input type="checkbox" v-model="includeEdgesSheet" />
+                    <span>Include a second <strong>Relationships</strong> worksheet in Excel exports</span>
+                </label>
+            </div>
+
+            <!-- Live Preview -->
+            <div class="preview-box">
+                <h4>Preview (First {{ Math.min(filteredReportEntities.length, 15) }} of {{ filteredReportEntities.length
+                }}
+                    Rows)</h4>
+                <table class="preview-table">
+                    <thead>
+                        <tr>
+                            <th v-for="colKey in selectedColumns" :key="colKey">
+                                {{availableReportFields.find(f => f.key === colKey)?.label || colKey}}
+                            </th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr v-for="ent in filteredReportEntities.slice(0, 15)" :key="ent.id">
+                            <td v-for="colKey in selectedColumns" :key="colKey">
+                                {{ getFieldValue(ent, colKey) || '—' }}
+                            </td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+
+            <!-- Export Actions -->
+            <div style="display: flex; gap: 0.75rem; flex-wrap: wrap;">
+                <button class="btn-primary" :disabled="exportingReport || filteredReportEntities.length === 0"
+                    @click="handleExportReport('xlsx')">
+                    {{ exportingReport ? 'Exporting...' : 'Export Excel (.xlsx)' }}
+                </button>
+                <button class="btn-secondary" :disabled="exportingReport || filteredReportEntities.length === 0"
+                    @click="handleExportReport('csv')">
+                    Export CSV (UTF-8 BOM)
+                </button>
+            </div>
+
+            <div v-if="lastExport" class="summary-card">
+                <span class="stat-ok">
+                    Exported {{ lastExport.row_count }} rows{{ lastExport.edge_count ? ` and ${lastExport.edge_count}
+                    relationships` : '' }}
+                </span>
+                <code>{{ lastExport.path }}</code>
+            </div>
         </div>
     </div>
 </template>
@@ -719,5 +1053,79 @@ code {
 .btn-danger-outline:disabled {
     opacity: 0.6;
     cursor: not-allowed;
+}
+
+.filter-row {
+    display: grid;
+    grid-template-columns: 1.2fr 1fr 1.5fr auto;
+    gap: 0.5rem;
+    align-items: center;
+}
+
+.filter-row input {
+    width: 100%;
+    background-color: var(--bg-input);
+    color: var(--text-primary);
+    border: 1px solid var(--border-color);
+    border-radius: 6px;
+    padding: 0.6rem 0.8rem;
+    font-size: 0.9rem;
+    box-sizing: border-box;
+}
+
+.column-checks {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+}
+
+.check-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    background: var(--bg-panel);
+    border: 1px solid var(--border-color);
+    padding: 0.35rem 0.65rem;
+    border-radius: 6px;
+    font-size: 0.82rem;
+    cursor: pointer;
+}
+
+.check-inline {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    font-size: 0.85rem;
+    color: var(--text-secondary);
+    cursor: pointer;
+}
+
+.btn-secondary {
+    background: var(--bg-header);
+    border: 1px solid var(--border-color);
+    color: var(--text-primary);
+    padding: 0.65rem 1.2rem;
+    border-radius: 6px;
+    cursor: pointer;
+    font-weight: 600;
+}
+
+.btn-secondary-sm {
+    background: var(--bg-panel);
+    border: 1px solid var(--border-color);
+    color: var(--text-primary);
+    padding: 0.3rem 0.7rem;
+    border-radius: 4px;
+    cursor: pointer;
+    font-size: 0.8rem;
+}
+
+.btn-remove-sm {
+    background: transparent;
+    border: none;
+    color: #e53e3e;
+    font-size: 1.2rem;
+    font-weight: bold;
+    cursor: pointer;
 }
 </style>

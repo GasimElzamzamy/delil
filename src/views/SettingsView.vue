@@ -77,6 +77,8 @@ const unknownTemplateTokens = computed(() => {
 const optionInput = ref('');
 const stagedOptions = ref<string[]>([]);
 
+const editingFieldIndex = ref<number | null>(null);
+
 function addOptionChip() {
   const val = optionInput.value.trim();
   if (val && !stagedOptions.value.includes(val)) {
@@ -89,6 +91,16 @@ function removeOptionChip(index: number) {
   stagedOptions.value.splice(index, 1);
 }
 
+function resetFieldBuilder() {
+  editingFieldIndex.value = null;
+  fieldKey.value = '';
+  fieldLabel.value = '';
+  fieldType.value = 'text';
+  fieldRequired.value = false;
+  stagedOptions.value = [];
+  optionInput.value = '';
+}
+
 function openCreateForm() {
   editingTypeId.value = null;
   typeName.value = '';
@@ -98,8 +110,7 @@ function openCreateForm() {
   nodeColor.value = '#3182ce';
   nodeIcon.value = 'building';
   customFields.value = [];
-  stagedOptions.value = [];
-  optionInput.value = '';
+  resetFieldBuilder();
   viewMode.value = 'form';
 }
 
@@ -111,36 +122,63 @@ function openEditForm(schema: EntityTypeSchema) {
   nodeShape.value = schema.shape || 'ellipse';
   nodeColor.value = schema.color || '#3182ce';
   nodeIcon.value = schema.icon || 'building';
-  customFields.value = [...schema.fields];
-  stagedOptions.value = [];
-  optionInput.value = '';
+  // Deep copy so canceling never mutates the live store
+  customFields.value = schema.fields.map((f) => ({
+    ...f,
+    options: f.options ? [...f.options] : undefined,
+  }));
+  resetFieldBuilder();
   viewMode.value = 'form';
 }
 
-function addFieldToSchema() {
-  if (!fieldKey.value || !fieldLabel.value) return;
+function startEditField(index: number) {
+  const f = customFields.value[index];
+  editingFieldIndex.value = index;
+  fieldKey.value = f.key;
+  fieldLabel.value = f.label;
+  fieldType.value = f.field_type;
+  fieldRequired.value = f.required;
+  stagedOptions.value = f.options ? [...f.options] : [];
+  optionInput.value = '';
+}
 
-  const key = fieldKey.value.trim().toLowerCase().replace(/\s+/g, '_');
+function addFieldToSchema() {
+  if (!fieldKey.value.trim() || !fieldLabel.value.trim()) return;
+
+  const isEditing = editingFieldIndex.value !== null;
+  const key = isEditing
+    ? customFields.value[editingFieldIndex.value!].key // Lock existing key
+    : fieldKey.value.trim().toLowerCase().replace(/\s+/g, '_');
+
   const options = fieldType.value === 'select' ? [...stagedOptions.value] : undefined;
 
-  customFields.value.push({
+  const updatedField: FieldConfig = {
     key,
     label: fieldLabel.value.trim(),
     field_type: fieldType.value,
     required: fieldRequired.value,
     options,
-  });
+  };
 
-  // Reset field builder
-  fieldKey.value = '';
-  fieldLabel.value = '';
-  fieldType.value = 'text';
-  fieldRequired.value = false;
-  stagedOptions.value = [];
-  optionInput.value = '';
+  if (isEditing) {
+    customFields.value[editingFieldIndex.value!] = updatedField;
+  } else {
+    if (customFields.value.some((f) => f.key === key)) {
+      alert(`A field with key "${key}" already exists.`);
+      return;
+    }
+    customFields.value.push(updatedField);
+  }
+
+  resetFieldBuilder();
 }
 
 function removeField(index: number) {
+  if (editingFieldIndex.value === index) {
+    resetFieldBuilder();
+  } else if (editingFieldIndex.value !== null && index < editingFieldIndex.value) {
+    editingFieldIndex.value -= 1;
+  }
   customFields.value.splice(index, 1);
 }
 
@@ -341,10 +379,11 @@ onMounted(() => {
 
         <!-- Custom Field Builder -->
         <div class="field-builder">
-          <h5>Custom Metadata Fields</h5>
+          <h5>{{ editingFieldIndex !== null ? 'Edit Field' : 'Custom Metadata Fields' }}</h5>
           <div class="builder-inputs">
             <input v-model="fieldLabel" placeholder="Field Label (e.g. Sector)" />
-            <input v-model="fieldKey" placeholder="Field Key (e.g. sector)" />
+            <input v-model="fieldKey" placeholder="Field Key (e.g. sector)" :disabled="editingFieldIndex !== null"
+              :title="editingFieldIndex !== null ? 'Field key is locked to protect existing entity data' : ''" />
             <select v-model="fieldType">
               <option value="text">Text Input</option>
               <option value="number">Number Input</option>
@@ -353,8 +392,21 @@ onMounted(() => {
             <label class="checkbox-label">
               <input type="checkbox" v-model="fieldRequired" /> Required
             </label>
-            <button type="button" class="btn-secondary" @click="addFieldToSchema">+ Add Field</button>
+            <div style="display: flex; gap: 0.35rem;">
+              <button type="button" class="btn-secondary" @click="addFieldToSchema">
+                {{ editingFieldIndex !== null ? 'Update Field' : '+ Add Field' }}
+              </button>
+              <button v-if="editingFieldIndex !== null" type="button" class="btn-secondary-sm"
+                @click="resetFieldBuilder">
+                Cancel
+              </button>
+            </div>
           </div>
+
+          <p v-if="editingFieldIndex !== null" class="edit-lock-note">
+            Field <code>key</code> is locked to preserve existing entity attributes. Removing options or tightening
+            <em>Required</em> won't delete existing data.
+          </p>
 
           <!-- Interactive Dropdown Option Builder -->
           <div v-if="fieldType === 'select'" class="options-builder">
@@ -375,7 +427,8 @@ onMounted(() => {
 
           <!-- Staged Schema Fields -->
           <ul v-if="customFields.length > 0" class="staged-fields">
-            <li v-for="(f, idx) in customFields" :key="idx">
+            <li v-for="(f, idx) in customFields" :key="f.key"
+              :class="{ 'is-editing-field': editingFieldIndex === idx }">
               <div>
                 <strong>{{ f.label }}</strong> (<code>{{ f.key }}</code>) - {{ f.field_type }} [{{ f.required ?
                   'Required' : 'Optional' }}]
@@ -383,7 +436,10 @@ onMounted(() => {
                   Options: {{ f.options.join(', ') }}
                 </div>
               </div>
-              <button type="button" class="remove-btn" @click="removeField(idx)">×</button>
+              <div class="staged-field-actions">
+                <button type="button" class="btn-secondary-sm" @click="startEditField(idx)">Edit</button>
+                <button type="button" class="remove-btn" @click="removeField(idx)">×</button>
+              </div>
             </li>
           </ul>
         </div>
@@ -1006,5 +1062,26 @@ onMounted(() => {
 .token-warning {
   color: #e53e3e;
   font-size: 0.8rem;
+}
+
+.staged-field-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.staged-fields li.is-editing-field {
+  border-color: var(--accent-color);
+}
+
+.edit-lock-note {
+  margin: 0;
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+}
+
+.builder-inputs input:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 </style>

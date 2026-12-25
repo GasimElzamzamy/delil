@@ -172,6 +172,11 @@ onMounted(() => {
                     <select v-else-if="field.field_type === 'select'" v-model="dynamicAttributes[field.key]"
                         :required="field.required">
                         <option value="" disabled>Select {{ field.label }}</option>
+                        <option
+                            v-if="dynamicAttributes[field.key] && !(field.options || []).includes(dynamicAttributes[field.key])"
+                            :value="dynamicAttributes[field.key]">
+                            {{ dynamicAttributes[field.key] }} (legacy)
+                        </option>
                         <option v-for="opt in field.options" :key="opt" :value="opt">{{ opt }}</option>
                     </select>
                 </div>

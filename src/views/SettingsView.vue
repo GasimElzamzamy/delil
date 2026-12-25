@@ -4,6 +4,10 @@ import { ref, computed, onMounted } from 'vue';
 import { useTheme, type ThemeMode } from '../composables/useTheme';
 import { useDb, type FieldConfig, type EntityTypeSchema } from '../composables/useDb';
 import Icon from '../components/Icon.vue';
+import { useGraphSettings } from '../composables/useGraphSettings';
+
+const { graphSettings, resetGraphSettings } = useGraphSettings();
+
 
 const { theme, setTheme } = useTheme();
 const {
@@ -16,8 +20,9 @@ const {
   saveRelationType,
   deleteRelationType,
   formatFromTemplate,
+  clearGraphPositions,
 } = useDb();
-const activeSubTab = ref<'appearance' | 'schemas' | 'relations'>('appearance');
+const activeSubTab = ref<'appearance' | 'schemas' | 'relations' | 'graph'>('appearance');
 const viewMode = ref<'list' | 'form'>('list');
 const relViewMode = ref<'list' | 'form'>('list');
 const editingRelId = ref<string | null>(null);
@@ -182,6 +187,18 @@ function removeField(index: number) {
   customFields.value.splice(index, 1);
 }
 
+async function handleClearPositions() {
+  if (!confirm('Clear all saved node positions from the database? The next graph load will auto-arrange nodes.')) {
+    return;
+  }
+  try {
+    await clearGraphPositions();
+    alert('Saved graph positions cleared.');
+  } catch (err) {
+    alert(`Failed to clear positions: ${err}`);
+  }
+}
+
 async function handleSaveType() {
   if (!typeName.value || !typeLabel.value) return;
   try {
@@ -258,6 +275,9 @@ onMounted(() => {
     <nav class="settings-nav">
       <button :class="{ active: activeSubTab === 'appearance' }" @click="activeSubTab = 'appearance'">
         <Icon name="sun" size="16" /> Appearance
+      </button>
+      <button :class="{ active: activeSubTab === 'graph' }" @click="activeSubTab = 'graph'">
+        <Icon name="map" size="16" /> Graph & Network
       </button>
       <button :class="{ active: activeSubTab === 'schemas' }" @click="activeSubTab = 'schemas'">
         <Icon name="entities" size="16" /> Entity Types Management
@@ -568,6 +588,76 @@ onMounted(() => {
         </div>
       </form>
     </div>
+
+    <!-- GRAPH & NETWORK DEFAULTS TAB -->
+    <div v-if="activeSubTab === 'graph'" class="section-card">
+      <div class="section-header">
+        <Icon name="map" size="20" />
+        <div>
+          <h3>Graph & Network Defaults</h3>
+          <p>Configure default layout behavior. You can still toggle labels and zoom live inside the Graph view.</p>
+        </div>
+      </div>
+
+      <div class="add-type-form">
+        <div class="form-row">
+          <div>
+            <label>Default Layout Algorithm</label>
+            <select v-model="graphSettings.defaultLayout">
+              <option value="cose">Force Directed (COSE)</option>
+              <option value="concentric">Concentric</option>
+              <option value="grid">Grid</option>
+            </select>
+          </div>
+          <div>
+            <label>Layout Spacing</label>
+            <select v-model="graphSettings.layoutSpacing">
+              <option value="compact">Compact</option>
+              <option value="balanced">Balanced (Recommended)</option>
+              <option value="spread">Spread Out</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="form-row">
+          <div>
+            <label>Default Node Labels</label>
+            <select v-model="graphSettings.defaultNodeLabelMode">
+              <option value="compact">Compact (truncated)</option>
+              <option value="full">Full Schema Name</option>
+              <option value="hover">Show on Hover / Select</option>
+            </select>
+          </div>
+          <div>
+            <label>Default Edge Labels</label>
+            <select v-model="graphSettings.defaultEdgeLabelMode">
+              <option value="hover">Show on Hover / Select</option>
+              <option value="always">Always Visible</option>
+              <option value="hidden">Hidden</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="visual-config-box">
+          <label class="checkbox-label">
+            <input type="checkbox" v-model="graphSettings.autoSavePositions" />
+            Auto-save node positions to database when dragged (included in <code>.surql</code> backups)
+          </label>
+          <label class="checkbox-label">
+            <input type="checkbox" v-model="graphSettings.scaleByDegree" />
+            Scale node size slightly by number of connections (highlights hubs)
+          </label>
+        </div>
+
+        <div class="form-actions">
+          <button type="button" class="btn-secondary" @click="resetGraphSettings">Reset Defaults</button>
+          <button type="button" class="btn-danger-sm" style="padding: 0.65rem 1rem;" @click="handleClearPositions">
+            Clear Saved Node Positions
+          </button>
+        </div>
+      </div>
+    </div>
+
   </div>
 </template>
 

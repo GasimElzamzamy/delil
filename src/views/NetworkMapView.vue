@@ -73,6 +73,11 @@ const {
   deleteEdge,
   deleteEntity,
   deletePerson,
+  updateEntity,
+  linkNodes,
+  updateEdge,
+  loadRelationships,
+  formatFromTemplate,
   entityTypes,
   loadEntityTypes,
   relationTypes,
@@ -92,6 +97,256 @@ const legendItems = computed(() => {
   items.push({ key: '__person__', label: 'People', color: '#38a169' });
   return items;
 });
+
+// Phase 4: Rich Inspector, Inline Node/Edge Editing & Quick Linking
+const inspectorMode = ref<'view' | 'edit-node' | 'add-link' | 'edit-edge'>('view');
+const editAttrs = ref<Record<string, any>>({});
+const linkRelType = ref('');
+const linkTargetQuery = ref('');
+const linkTargetId = ref('');
+const linkDirection = ref<'out' | 'in'>('out');
+const editEdgeFrom = ref('');
+const editEdgeTo = ref('');
+const editEdgeRel = ref('');
+const savingInspector = ref(false);
+
+const selectedEntitySchema = computed(() => {
+  if (!selectedElement.value || selectedElement.value.isEdge || selectedElement.value.type !== 'Entity') {
+    return undefined;
+  }
+  return entityTypes.value.find((t) => t.name === selectedElement.value.subtype);
+});
+
+const displayAttributeRows = computed(() => {
+  if (!selectedElement.value || selectedElement.value.isEdge) return [];
+  const attrs = selectedElement.value.attributes || {};
+  const schema = selectedEntitySchema.value;
+  if (schema?.fields?.length) {
+    return schema.fields
+      .filter((f) => attrs[f.key] !== undefined && attrs[f.key] !== null && String(attrs[f.key]).trim() !== '')
+      .map((f) => ({ key: f.key, label: f.label, value: String(attrs[f.key]) }));
+  }
+  return Object.entries(attrs)
+    .filter(([, v]) => v !== undefined && v !== null && String(v).trim() !== '')
+    .map(([k, v]) => ({ key: k, label: k, value: String(v) }));
+});
+
+const connectedNeighbors = computed(() => {
+  if (!cy || !selectedElement.value || selectedElement.value.isEdge || selectedElement.value.relation) {
+    return [];
+  }
+  const node = cy.getElementById(selectedElement.value.id);
+  if (node.length === 0) return [];
+  return node.connectedEdges().map((edge) => {
+    const isOutgoing = edge.source().id() === node.id();
+    const other = isOutgoing ? edge.target() : edge.source();
+    return {
+      edgeId: edge.id(),
+      relation: edge.data('relation') || 'LINKED',
+      direction: isOutgoing ? '→' : '←',
+      neighborId: other.id(),
+      neighborLabel: other.data('fullLabel') || other.data('displayLabel') || other.id(),
+      color: other.data('color') || '#3182ce',
+    };
+  });
+});
+
+const linkTargetCandidates = computed(() => {
+  const q = trFold(linkTargetQuery.value);
+  const currentId = selectedElement.value?.id;
+  return indexedNodes.value
+    .filter((n) => n.id !== currentId && (!q || n.searchText.includes(q)))
+    .slice(0, 10);
+});
+
+// Reset inspector mode whenever selection changes
+watch(selectedElement, () => {
+  inspectorMode.value = 'view';
+});
+
+function refreshSearchIndex() {
+  if (!cy) return;
+  indexedNodes.value = cy.nodes().map((n) => {
+    const d = n.data();
+    const attrText = d.attributes ? Object.values(d.attributes).join(' ') : '';
+    return {
+      id: d.id,
+      label: d.fullLabel || d.displayLabel,
+      typeLabel: d.subtype || d.type,
+      color: d.color,
+      searchText: trFold(`${d.fullLabel || ''} ${d.id} ${d.subtype || ''} ${attrText}`),
+    };
+  });
+}
+
+function updateNodeDegree(nodeId: string) {
+  if (!cy) return;
+  const n = cy.getElementById(nodeId);
+  if (n.length === 0) return;
+  const deg = n.connectedEdges().length;
+  const size = graphSettings.scaleByDegree ? Math.min(54, 28 + deg * 3.5) : 30;
+  n.data('degree', deg);
+  n.data('size', size);
+}
+
+function startEditNode() {
+  if (!selectedElement.value || selectedElement.value.type !== 'Entity') return;
+  editAttrs.value = { ...(selectedElement.value.attributes || {}) };
+  inspectorMode.value = 'edit-node';
+}
+
+async function handleSaveNodeEdit() {
+  if (!cy || !selectedElement.value || !selectedEntitySchema.value) return;
+  const schema = selectedEntitySchema.value;
+
+  for (const field of schema.fields) {
+    if (field.required && !editAttrs.value[field.key] && editAttrs.value[field.key] !== 0) {
+      alert(`Required field missing: "${field.label}" is mandatory.`);
+      return;
+    }
+  }
+
+  savingInspector.value = true;
+  try {
+    const derivedName = formatFromTemplate(schema, editAttrs.value, schema.label);
+    const id = selectedElement.value.id;
+    await updateEntity(id, derivedName, schema.name, editAttrs.value);
+
+    const node = cy.getElementById(id);
+    if (node.length > 0) {
+      const compactLabel = derivedName.length > 22 ? `${derivedName.slice(0, 20)}…` : derivedName;
+      node.data('fullLabel', derivedName);
+      node.data('compactLabel', compactLabel);
+      node.data('displayLabel', nodeLabelMode.value === 'full' ? derivedName : compactLabel);
+      node.data('attributes', { ...editAttrs.value });
+      selectedElement.value = node.data();
+    }
+
+    refreshSearchIndex();
+    inspectorMode.value = 'view';
+  } catch (err) {
+    alert(`Failed to update node: ${err}`);
+  } finally {
+    savingInspector.value = false;
+  }
+}
+
+function startAddLink() {
+  linkRelType.value = relationTypes.value[0]?.name || '';
+  linkTargetQuery.value = '';
+  linkTargetId.value = '';
+  linkDirection.value = 'out';
+  inspectorMode.value = 'add-link';
+}
+
+async function handleCreateLink() {
+  if (!cy || !selectedElement.value || !linkTargetId.value || !linkRelType.value) return;
+  const fromId = linkDirection.value === 'out' ? selectedElement.value.id : linkTargetId.value;
+  const toId = linkDirection.value === 'out' ? linkTargetId.value : selectedElement.value.id;
+
+  savingInspector.value = true;
+  try {
+    await linkNodes(fromId, toId, linkRelType.value);
+    const allEdges = await loadRelationships();
+    const created = allEdges.find(
+      (e) => e.in === fromId && e.out === toId && e.relation_type === linkRelType.value
+    );
+
+    const newEdgeId = created?.id || `edge_${Date.now()}`;
+    if (cy.getElementById(newEdgeId).length === 0) {
+      cy.add({
+        group: 'edges',
+        data: {
+          id: newEdgeId,
+          source: fromId,
+          target: toId,
+          relation: linkRelType.value,
+          labelOffsetY: -10,
+          isEdge: true,
+        },
+      });
+    }
+
+    updateNodeDegree(fromId);
+    updateNodeDegree(toId);
+    applyFilters();
+
+    const activeNode = cy.getElementById(selectedElement.value.id);
+    if (activeNode.length > 0) {
+      selectedElement.value = activeNode.data();
+      highlightNeighborhood(activeNode);
+    }
+
+    inspectorMode.value = 'view';
+  } catch (err) {
+    alert(`Failed to create link: ${err}`);
+  } finally {
+    savingInspector.value = false;
+  }
+}
+
+function startEditEdge() {
+  if (!selectedElement.value) return;
+  editEdgeFrom.value = selectedElement.value.source;
+  editEdgeTo.value = selectedElement.value.target;
+  editEdgeRel.value = selectedElement.value.relation;
+  inspectorMode.value = 'edit-edge';
+}
+
+function swapEditEdgeDirection() {
+  const tmp = editEdgeFrom.value;
+  editEdgeFrom.value = editEdgeTo.value;
+  editEdgeTo.value = tmp;
+}
+
+async function handleSaveEdgeEdit() {
+  if (!cy || !selectedElement.value) return;
+  const oldId = selectedElement.value.id;
+  const oldFrom = selectedElement.value.source;
+  const oldTo = selectedElement.value.target;
+
+  savingInspector.value = true;
+  try {
+    await updateEdge(oldId, editEdgeFrom.value, editEdgeTo.value, editEdgeRel.value);
+    const allEdges = await loadRelationships();
+    const updated = allEdges.find(
+      (e) =>
+        e.in === editEdgeFrom.value &&
+        e.out === editEdgeTo.value &&
+        e.relation_type === editEdgeRel.value
+    );
+
+    const nextEdgeId = updated?.id || `edge_${Date.now()}`;
+    cy.getElementById(oldId).remove();
+    const added = cy.add({
+      group: 'edges',
+      data: {
+        id: nextEdgeId,
+        source: editEdgeFrom.value,
+        target: editEdgeTo.value,
+        relation: editEdgeRel.value,
+        labelOffsetY: -10,
+        isEdge: true,
+      },
+    });
+
+    updateNodeDegree(oldFrom);
+    updateNodeDegree(oldTo);
+    updateNodeDegree(editEdgeFrom.value);
+    updateNodeDegree(editEdgeTo.value);
+    applyFilters();
+
+    added.select();
+    selectedElement.value = added.data();
+    clearHighlight();
+    added.addClass('highlighted');
+    inspectorMode.value = 'view';
+  } catch (err) {
+    alert(`Failed to update relationship: ${err}`);
+  } finally {
+    savingInspector.value = false;
+  }
+}
 
 function getLayoutOptions(name: GraphLayoutType) {
   const spacingMap = {
@@ -798,60 +1053,332 @@ onUnmounted(() => {
         <div class="card-header">
           <div class="card-title">
             <Icon :name="selectedElement.isEdge || selectedElement.relation ? 'relationships' : 'entities'" size="16" />
-            <h4>{{ selectedElement.isEdge || selectedElement.relation ? 'Edge Details' : 'Node Details' }}</h4>
+            <h4>
+              {{
+                inspectorMode === 'edit-node'
+                  ? 'Edit Node'
+                  : inspectorMode === 'add-link'
+                    ? 'Add Relationship'
+                    : inspectorMode === 'edit-edge'
+                      ? 'Edit Relationship'
+                      : selectedElement.isEdge || selectedElement.relation
+                        ? 'Edge Details'
+                        : 'Node Details'
+              }}
+            </h4>
           </div>
           <button class="close-btn" @click="selectedElement = null; clearHighlight();">×</button>
         </div>
 
-        <div class="card-body">
+        <!-- VIEW MODE -->
+        <template v-if="inspectorMode === 'view'">
+          <div class="card-body">
+            <div v-if="selectedElement.fullLabel || selectedElement.label" class="field">
+              <span class="label">Name</span>
+              <strong>{{ selectedElement.fullLabel || selectedElement.label }}</strong>
+            </div>
 
-          <div v-if="selectedElement.fullLabel || selectedElement.label" class="field">
-            <span class="label">Name</span>
-            <strong>{{ selectedElement.fullLabel || selectedElement.label }}</strong>
+            <div v-if="selectedElement.subtype" class="field">
+              <span class="label">Entity Type</span>
+              <span class="badge">{{ selectedElement.subtype }}</span>
+            </div>
+
+            <div v-if="selectedElement.type === 'Person'" class="field">
+              <span class="label">Role / Email</span>
+              <span>{{ selectedElement.role }} — {{ selectedElement.email }}</span>
+            </div>
+
+            <div v-if="selectedElement.degree !== undefined" class="field">
+              <span class="label">Connections</span>
+              <strong>{{ selectedElement.degree }}</strong>
+            </div>
+
+            <div v-if="selectedElement.relation" class="field">
+              <span class="label">Relationship</span>
+              <span class="badge">{{ selectedElement.relation }}</span>
+            </div>
+
+            <div v-if="selectedElement.source && selectedElement.target" class="field">
+              <span class="label">Link Flow</span>
+              <code>{{ selectedElement.source }}</code> ➔ <code>{{ selectedElement.target }}</code>
+            </div>
+
+            <!-- Entity Attributes -->
+            <div v-if="displayAttributeRows.length > 0" class="inspector-section">
+              <span class="section-label">Attributes</span>
+              <div v-for="row in displayAttributeRows" :key="row.key" class="attr-kv">
+                <span class="attr-k">{{ row.label }}</span>
+                <span class="attr-v">{{ row.value }}</span>
+              </div>
+            </div>
+
+            <!-- Clickable Connected Neighbors -->
+            <div v-if="connectedNeighbors.length > 0" class="inspector-section">
+              <span class="section-label">Connected Nodes ({{ connectedNeighbors.length }})</span>
+              <div class="neighbor-list">
+                <button v-for="n in connectedNeighbors" :key="n.edgeId" type="button" class="neighbor-item"
+                  @click="jumpToNode(n.neighborId)">
+                  <span class="dot" :style="{ backgroundColor: n.color }"></span>
+                  <span class="neighbor-name">{{ n.neighborLabel }}</span>
+                  <span class="neighbor-rel">{{ n.direction }} {{ n.relation }}</span>
+                </button>
+              </div>
+            </div>
           </div>
 
-          <div v-if="selectedElement.subtype" class="field">
-            <span class="label">Entity Type</span>
-            <span class="badge">{{ selectedElement.subtype }}</span>
-          </div>
+          <div class="card-footer">
+            <!-- Node actions -->
+            <div v-if="!selectedElement.isEdge && !selectedElement.relation" class="focus-actions">
+              <button v-if="selectedElement.type === 'Entity'" type="button" class="btn-refresh" @click="startEditNode">
+                Edit Node
+              </button>
+              <button type="button" class="btn-refresh" @click="startAddLink">
+                + Link
+              </button>
+              <button type="button" class="btn-refresh" @click="focusSelectedNeighborhood(1)">
+                Focus 1-hop
+              </button>
+              <button type="button" class="btn-refresh" @click="focusSelectedNeighborhood(2)">
+                Focus 2-hop
+              </button>
+              <button v-if="focusedNodeId" type="button" class="btn-refresh" @click="exitFocusMode">
+                Show All
+              </button>
+            </div>
 
-          <div v-if="selectedElement.degree !== undefined" class="field">
-            <span class="label">Connections</span>
-            <strong>{{ selectedElement.degree }}</strong>
-          </div>
+            <!-- Edge actions -->
+            <div v-else class="focus-actions">
+              <button type="button" class="btn-refresh" @click="startEditEdge">
+                Edit Relationship
+              </button>
+            </div>
 
-          <div v-if="selectedElement.relation" class="field">
-            <span class="label">Relationship</span>
-            <span class="badge">{{ selectedElement.relation }}</span>
-          </div>
-
-          <div v-if="selectedElement.source && selectedElement.target" class="field">
-            <span class="label">Link Flow</span>
-            <code>{{ selectedElement.source }}</code> ➔ <code>{{ selectedElement.target }}</code>
-          </div>
-        </div>
-        <div class="card-footer">
-          <div v-if="!selectedElement.isEdge && !selectedElement.relation" class="focus-actions">
-            <button type="button" class="btn-refresh" @click="focusSelectedNeighborhood(1)">
-              Focus 1-hop
+            <button class="btn-delete" @click="handleDeleteSelected">
+              Delete {{ selectedElement.isEdge || selectedElement.relation ? 'Edge' : 'Node' }}
             </button>
-            <button type="button" class="btn-refresh" @click="focusSelectedNeighborhood(2)">
-              Focus 2-hop
-            </button>
-            <button v-if="focusedNodeId" type="button" class="btn-refresh" @click="exitFocusMode">
-              Show All
-            </button>
           </div>
-          <button class="btn-delete" @click="handleDeleteSelected">
-            Delete {{ selectedElement.isEdge || selectedElement.relation ? 'Edge' : 'Node' }}
+        </template>
+
+        <!-- EDIT NODE FORM -->
+        <form v-else-if="inspectorMode === 'edit-node' && selectedEntitySchema" class="card-body"
+          @submit.prevent="handleSaveNodeEdit">
+          <div v-for="field in selectedEntitySchema.fields" :key="field.key" class="field">
+            <label class="label">{{ field.label }} {{ field.required ? '*' : '' }}</label>
+            <input v-if="field.field_type === 'text'" v-model="editAttrs[field.key]" class="inspector-input"
+              :required="field.required" />
+            <input v-else-if="field.field_type === 'number'" v-model.number="editAttrs[field.key]" type="number"
+              class="inspector-input" :required="field.required" />
+            <select v-else-if="field.field_type === 'select'" v-model="editAttrs[field.key]" class="inspector-input"
+              :required="field.required">
+              <option value="" disabled>Select {{ field.label }}</option>
+              <option v-if="editAttrs[field.key] && !(field.options || []).includes(editAttrs[field.key])"
+                :value="editAttrs[field.key]">
+                {{ editAttrs[field.key] }} (legacy)
+              </option>
+              <option v-for="opt in field.options" :key="opt" :value="opt">{{ opt }}</option>
+            </select>
+          </div>
+
+          <div class="inline-form-actions">
+            <button type="submit" class="btn-save-inline" :disabled="savingInspector">
+              {{ savingInspector ? 'Saving…' : 'Save Changes' }}
+            </button>
+            <button type="button" class="btn-refresh" @click="inspectorMode = 'view'">Cancel</button>
+          </div>
+        </form>
+
+        <!-- ADD LINK FORM -->
+        <form v-else-if="inspectorMode === 'add-link'" class="card-body" @submit.prevent="handleCreateLink">
+          <div class="field">
+            <label class="label">Direction</label>
+            <select v-model="linkDirection" class="inspector-input">
+              <option value="out">Outgoing (This → Target)</option>
+              <option value="in">Incoming (Target → This)</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label class="label">Relation Type *</label>
+            <select v-model="linkRelType" class="inspector-input" required>
+              <option value="" disabled>-- Choose Relation --</option>
+              <option v-for="r in relationTypes" :key="r.name" :value="r.name">
+                {{ r.label }} ({{ r.name }})
+              </option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label class="label">Search Target Node *</label>
+            <input v-model="linkTargetQuery" type="text" class="inspector-input" placeholder="Type node name…" />
+            <div class="neighbor-list">
+              <button v-for="cand in linkTargetCandidates" :key="cand.id" type="button" class="neighbor-item"
+                :class="{ 'neighbor-selected': linkTargetId === cand.id }" @click="linkTargetId = cand.id">
+                <span class="dot" :style="{ backgroundColor: cand.color }"></span>
+                <span class="neighbor-name">{{ cand.label }}</span>
+                <span class="neighbor-rel">{{ cand.typeLabel }}</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="inline-form-actions">
+            <button type="submit" class="btn-save-inline" :disabled="savingInspector || !linkTargetId || !linkRelType">
+              {{ savingInspector ? 'Linking…' : 'Create Link' }}
+            </button>
+            <button type="button" class="btn-refresh" @click="inspectorMode = 'view'">Cancel</button>
+          </div>
+        </form>
+
+        <!-- EDIT EDGE FORM -->
+        <form v-else-if="inspectorMode === 'edit-edge'" class="card-body" @submit.prevent="handleSaveEdgeEdit">
+          <div class="field">
+            <label class="label">Relation Type *</label>
+            <select v-model="editEdgeRel" class="inspector-input" required>
+              <option v-for="r in relationTypes" :key="r.name" :value="r.name">
+                {{ r.label }} ({{ r.name }})
+              </option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label class="label">Source (From)</label>
+            <select v-model="editEdgeFrom" class="inspector-input" required>
+              <option v-for="n in indexedNodes" :key="n.id" :value="n.id">{{ n.label }}</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label class="label">Target (To)</label>
+            <select v-model="editEdgeTo" class="inspector-input" required>
+              <option v-for="n in indexedNodes" :key="n.id" :value="n.id">{{ n.label }}</option>
+            </select>
+          </div>
+
+          <button type="button" class="btn-refresh" @click="swapEditEdgeDirection">
+            Swap Direction (From ↔ To)
           </button>
-        </div>
+
+          <div class="inline-form-actions">
+            <button type="submit" class="btn-save-inline" :disabled="savingInspector">
+              {{ savingInspector ? 'Updating…' : 'Save Relationship' }}
+            </button>
+            <button type="button" class="btn-refresh" @click="inspectorMode = 'view'">Cancel</button>
+          </div>
+        </form>
       </aside>
     </transition>
   </div>
 </template>
 
 <style scoped>
+.inspector-section {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  border-top: 1px solid var(--border-color);
+  padding-top: 0.6rem;
+}
+
+.section-label {
+  font-size: 0.7rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-secondary);
+}
+
+.attr-kv {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-size: 0.78rem;
+}
+
+.attr-k {
+  color: var(--text-secondary);
+}
+
+.attr-v {
+  color: var(--text-primary);
+  font-weight: 500;
+  text-align: right;
+  word-break: break-word;
+}
+
+.neighbor-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  max-height: 150px;
+  overflow-y: auto;
+}
+
+.neighbor-item {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  width: 100%;
+  text-align: left;
+  background: var(--bg-main);
+  border: 1px solid var(--border-color);
+  border-radius: 5px;
+  padding: 0.32rem 0.5rem;
+  color: var(--text-primary);
+  font-size: 0.76rem;
+  cursor: pointer;
+}
+
+.neighbor-item:hover,
+.neighbor-selected {
+  border-color: var(--accent-color);
+  color: var(--accent-color);
+}
+
+.neighbor-name {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.neighbor-rel {
+  font-size: 0.68rem;
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+.inspector-input {
+  width: 100%;
+  background: var(--bg-input);
+  color: var(--text-primary);
+  border: 1px solid var(--border-color);
+  border-radius: 5px;
+  padding: 0.42rem 0.55rem;
+  font-size: 0.82rem;
+  box-sizing: border-box;
+}
+
+.inline-form-actions {
+  display: flex;
+  gap: 0.45rem;
+  margin-top: 0.35rem;
+}
+
+.btn-save-inline {
+  flex: 1;
+  background: var(--accent-color);
+  color: #fff;
+  border: none;
+  padding: 0.45rem 0.75rem;
+  border-radius: 5px;
+  font-weight: 600;
+  font-size: 0.82rem;
+  cursor: pointer;
+}
+
+.btn-save-inline:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
 .search-pill-wrap {
   position: relative;
 }

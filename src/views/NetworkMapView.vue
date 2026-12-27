@@ -32,6 +32,36 @@ const hideUnconnected = ref(false);
 const controlsOpen = ref(false);
 const currentZoom = ref(1);
 
+// Phase 3: Search, Relation Filters & Focus Mode
+const searchQuery = ref('');
+const searchInputRef = ref<HTMLInputElement | null>(null);
+const searchOpen = ref(false);
+const hiddenRelations = ref<Set<string>>(new Set());
+const focusedNodeId = ref<string | null>(null);
+const focusHops = ref<1 | 2>(1);
+const indexedNodes = ref<{ id: string; label: string; typeLabel: string; color: string; searchText: string }[]>([]);
+
+const trFold = (s: string) => s.toLocaleLowerCase('tr').trim();
+
+const searchResults = computed(() => {
+  const q = trFold(searchQuery.value);
+  if (!q) return [];
+  return indexedNodes.value.filter((n) => n.searchText.includes(q)).slice(0, 12);
+});
+
+const availableRelations = computed(() => {
+  const set = new Set<string>();
+  relationTypes.value.forEach((r) => set.add(r.name));
+  if (cy) {
+    cy.edges().forEach((e) => {
+      const rel = e.data('relation');
+      if (rel) set.add(rel);
+    });
+  }
+  return Array.from(set).sort();
+});
+
+
 const { activeTheme } = useTheme();
 const { graphSettings } = useGraphSettings();
 
@@ -45,10 +75,13 @@ const {
   deletePerson,
   entityTypes,
   loadEntityTypes,
+  relationTypes,
+  loadRelationTypes,
   getEntityDisplayName,
   loadGraphPositions,
   saveGraphPositions,
 } = useDb();
+
 
 const legendItems = computed(() => {
   const items = entityTypes.value.map((t) => ({
@@ -201,7 +234,7 @@ function getStyles(): Stylesheet[] {
       },
     },
     {
-      selector: '.hidden-type, .hidden-isolated',
+      selector: '.hidden-type, .hidden-isolated, .hidden-relation, .hidden-focus',
       style: {
         display: 'none',
       },
@@ -228,19 +261,109 @@ function applyEdgeLabels() {
 
 function applyFilters() {
   if (!cy) return;
+
+  let focusKeepIds: Set<string> | null = null;
+  if (focusedNodeId.value) {
+    const startNode = cy.getElementById(focusedNodeId.value);
+    if (startNode.length > 0) {
+      let frontier = startNode;
+      for (let i = 0; i < focusHops.value; i++) {
+        frontier = frontier.closedNeighborhood();
+      }
+      focusKeepIds = new Set(frontier.nodes().map((n) => n.id()));
+    } else {
+      focusedNodeId.value = null;
+    }
+  }
+
   cy.batch(() => {
+    // 1. Relation filters
+    cy!.edges().forEach((e) => {
+      const rel = e.data('relation') || '';
+      if (hiddenRelations.value.has(rel)) e.addClass('hidden-relation');
+      else e.removeClass('hidden-relation');
+    });
+
+    // 2. Node type, isolated, and focus filters
     cy!.nodes().forEach((n) => {
       const typeKey = n.data('type') === 'Person' ? '__person__' : n.data('subtype');
       if (hiddenTypes.value.has(typeKey)) n.addClass('hidden-type');
       else n.removeClass('hidden-type');
 
-      if (hideUnconnected.value && (n.data('degree') || 0) === 0) {
-        n.addClass('hidden-isolated');
+      if (focusKeepIds && !focusKeepIds.has(n.id())) n.addClass('hidden-focus');
+      else n.removeClass('hidden-focus');
+
+      if (hideUnconnected.value) {
+        const visibleDegree = n.connectedEdges(':not(.hidden-relation)').length;
+        if (visibleDegree === 0) n.addClass('hidden-isolated');
+        else n.removeClass('hidden-isolated');
       } else {
         n.removeClass('hidden-isolated');
       }
     });
   });
+}
+
+function toggleRelationVisibility(relName: string) {
+  const next = new Set(hiddenRelations.value);
+  if (next.has(relName)) next.delete(relName);
+  else next.add(relName);
+  hiddenRelations.value = next;
+  applyFilters();
+}
+
+function jumpToNode(nodeId: string) {
+  if (!cy) return;
+  const node = cy.getElementById(nodeId);
+  if (node.length === 0) return;
+
+  // Ensure the jumped-to node is visible
+  node.removeClass('hidden-type hidden-isolated hidden-focus');
+  cy.elements().unselect();
+  node.select();
+  selectedElement.value = node.data();
+  highlightNeighborhood(node);
+
+  cy.animate({
+    center: { eles: node },
+    zoom: Math.max(cy.zoom(), 1.1),
+    duration: 380,
+  });
+
+  searchOpen.value = false;
+  searchQuery.value = '';
+}
+
+function focusSelectedNeighborhood(hops: 1 | 2) {
+  if (!selectedElement.value || selectedElement.value.isEdge || !cy) return;
+  focusedNodeId.value = selectedElement.value.id;
+  focusHops.value = hops;
+  applyFilters();
+  fitGraph();
+}
+
+function exitFocusMode() {
+  focusedNodeId.value = null;
+  applyFilters();
+  fitGraph();
+}
+
+function handleKeydown(e: KeyboardEvent) {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+    e.preventDefault();
+    searchInputRef.value?.focus();
+    searchOpen.value = true;
+  } else if (e.key === 'Escape') {
+    if (searchOpen.value) {
+      searchOpen.value = false;
+    } else if (focusedNodeId.value) {
+      exitFocusMode();
+    } else if (selectedElement.value) {
+      selectedElement.value = null;
+      clearHighlight();
+      cy?.elements().unselect();
+    }
+  }
 }
 
 function toggleTypeVisibility(key: string) {
@@ -337,7 +460,7 @@ async function loadGraphData() {
     let edges: RawEdge[] = [];
     let savedPositions: Record<string, NodePosition> = {};
 
-    await loadEntityTypes();
+    await Promise.all([loadEntityTypes(), loadRelationTypes()]);
 
     if (isTauri) {
       [entities, people, edges, savedPositions] = await Promise.all([
@@ -415,6 +538,19 @@ async function loadGraphData() {
         ...(saved ? { position: { x: saved.x, y: saved.y } } : {}),
       });
     });
+
+    indexedNodes.value = cyElements
+      .filter((el) => !el.data.isEdge)
+      .map((el) => {
+        const attrText = el.data.attributes ? Object.values(el.data.attributes).join(' ') : '';
+        return {
+          id: el.data.id,
+          label: el.data.fullLabel || el.data.displayLabel,
+          typeLabel: el.data.subtype || el.data.type,
+          color: el.data.color,
+          searchText: trFold(`${el.data.fullLabel || ''} ${el.data.id} ${el.data.subtype || ''} ${attrText}`),
+        };
+      });
 
     edges.forEach((edge, index) => {
       if (edge.in && edge.out) {
@@ -530,10 +666,12 @@ watch(activeTheme, () => {
 });
 
 onMounted(() => {
+  window.addEventListener('keydown', handleKeydown);
   loadGraphData();
 });
 
 onUnmounted(() => {
+  window.removeEventListener('keydown', handleKeydown);
   if (saveTimer) clearTimeout(saveTimer);
   if (cy) cy.destroy();
 });
@@ -547,6 +685,26 @@ onUnmounted(() => {
     <!-- Floating Top-Left Toggle Pill + Collapsible Controls Popover -->
     <div class="floating-controls">
       <div class="control-pills">
+        <!-- Search Pill -->
+        <div class="search-pill-wrap">
+          <input ref="searchInputRef" v-model="searchQuery" type="text" class="search-pill-input"
+            placeholder="Search nodes… (Ctrl+F)" @focus="searchOpen = true"
+            @keydown.enter.prevent="searchResults.length > 0 && jumpToNode(searchResults[0].id)" />
+          <div v-if="searchOpen && searchQuery.trim()" class="search-dropdown">
+            <button v-for="item in searchResults" :key="item.id" type="button" class="search-result-item"
+              @click="jumpToNode(item.id)">
+              <span class="dot" :style="{ backgroundColor: item.color }"></span>
+              <span class="res-label">{{ item.label }}</span>
+              <span class="res-type">{{ item.typeLabel }}</span>
+            </button>
+            <div v-if="searchResults.length === 0" class="search-empty">No matching nodes</div>
+          </div>
+        </div>
+
+        <button v-if="focusedNodeId" type="button" class="pill-btn save-pill" @click="exitFocusMode">
+          Exit Focus ({{ focusHops }}-hop) ×
+        </button>
+
         <button type="button" class="pill-btn" :class="{ active: controlsOpen }" @click="controlsOpen = !controlsOpen">
           <Icon name="map" size="15" />
           <span>Controls</span>
@@ -612,6 +770,17 @@ onUnmounted(() => {
               {{ item.label }}
             </button>
           </div>
+          <template v-if="availableRelations.length > 0">
+            <div class="popover-divider"></div>
+            <span class="popover-sublabel">Relation Filters</span>
+            <div class="legend">
+              <button v-for="rel in availableRelations" :key="rel" type="button" class="legend-item"
+                :class="{ 'legend-hidden': hiddenRelations.has(rel) }" @click="toggleRelationVisibility(rel)"
+                title="Click to show/hide relation">
+                {{ rel }}
+              </button>
+            </div>
+          </template>
         </div>
       </transition>
     </div>
@@ -635,10 +804,6 @@ onUnmounted(() => {
         </div>
 
         <div class="card-body">
-          <div class="field">
-            <span class="label">Database ID</span>
-            <code>{{ selectedElement.id }}</code>
-          </div>
 
           <div v-if="selectedElement.fullLabel || selectedElement.label" class="field">
             <span class="label">Name</span>
@@ -665,8 +830,18 @@ onUnmounted(() => {
             <code>{{ selectedElement.source }}</code> ➔ <code>{{ selectedElement.target }}</code>
           </div>
         </div>
-
         <div class="card-footer">
+          <div v-if="!selectedElement.isEdge && !selectedElement.relation" class="focus-actions">
+            <button type="button" class="btn-refresh" @click="focusSelectedNeighborhood(1)">
+              Focus 1-hop
+            </button>
+            <button type="button" class="btn-refresh" @click="focusSelectedNeighborhood(2)">
+              Focus 2-hop
+            </button>
+            <button v-if="focusedNodeId" type="button" class="btn-refresh" @click="exitFocusMode">
+              Show All
+            </button>
+          </div>
           <button class="btn-delete" @click="handleDeleteSelected">
             Delete {{ selectedElement.isEdge || selectedElement.relation ? 'Edge' : 'Node' }}
           </button>
@@ -677,6 +852,108 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
+.search-pill-wrap {
+  position: relative;
+}
+
+.search-pill-input {
+  width: 210px;
+  padding: 0.42rem 0.85rem;
+  background: rgba(26, 29, 36, 0.9);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border: 1px solid var(--border-color);
+  border-radius: 999px;
+  color: var(--text-primary);
+  font-size: 0.82rem;
+  outline: none;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.16);
+}
+
+[data-theme="light"] .search-pill-input {
+  background: rgba(255, 255, 255, 0.94);
+}
+
+.search-pill-input:focus {
+  border-color: var(--accent-color);
+}
+
+.search-dropdown {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  width: 280px;
+  max-height: 260px;
+  overflow-y: auto;
+  background: rgba(26, 29, 36, 0.96);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  padding: 0.35rem;
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.3);
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  z-index: 40;
+}
+
+[data-theme="light"] .search-dropdown {
+  background: rgba(255, 255, 255, 0.98);
+}
+
+.search-result-item {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: none;
+  border-radius: 6px;
+  padding: 0.42rem 0.55rem;
+  color: var(--text-primary);
+  font-size: 0.8rem;
+  cursor: pointer;
+}
+
+.search-result-item:hover {
+  background: var(--bg-header);
+}
+
+.res-label {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.res-type {
+  font-size: 0.7rem;
+  color: var(--text-secondary);
+}
+
+.search-empty {
+  padding: 0.5rem;
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+  text-align: center;
+}
+
+.popover-sublabel {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-secondary);
+}
+
+.focus-actions {
+  display: flex;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+  margin-bottom: 0.5rem;
+}
+
 .graph-workspace {
   position: relative;
   width: 100%;

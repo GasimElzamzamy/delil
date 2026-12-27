@@ -1,6 +1,11 @@
 import { invoke } from "@tauri-apps/api/core";
 import { ref } from "vue";
 
+export interface NodePosition {
+    x: number;
+    y: number;
+}
+
 export interface CsvPreviewResult {
     headers: string[];
     sample_rows: string[][];
@@ -375,6 +380,23 @@ export function useDb() {
         return await invoke<ExportSummary>("export_report_xlsx", { path, payload });
     }
 
+    async function loadGraphPositions(): Promise<Record<string, NodePosition>> {
+        try {
+            return await invoke<Record<string, NodePosition>>("fetch_graph_positions");
+        } catch (err) {
+            console.error("Error loading graph positions:", err);
+            return {};
+        }
+    }
+
+    async function saveGraphPositions(positions: Record<string, NodePosition>) {
+        await invoke("save_graph_positions", { positions });
+    }
+
+    async function clearGraphPositions() {
+        await invoke("clear_graph_positions");
+    }
+
     return {
         entities,
         people,
@@ -407,6 +429,9 @@ export function useDb() {
         exportBackup,
         importBackup,
         exportReportCsv,
-        exportReportXlsx
+        exportReportXlsx,
+        loadGraphPositions,
+        saveGraphPositions,
+        clearGraphPositions
     };
 }

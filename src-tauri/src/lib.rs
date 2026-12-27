@@ -112,6 +112,55 @@ pub struct ExportSummary {
     pub edge_count: usize,
 }
 
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct NodePosition {
+    pub x: f64,
+    pub y: f64,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+struct GraphLayoutRecord {
+    pub positions: HashMap<String, NodePosition>,
+}
+
+#[tauri::command]
+async fn fetch_graph_positions(
+    state: State<'_, AppState>,
+) -> Result<HashMap<String, NodePosition>, String> {
+    let mut res = state
+        .db
+        .query("SELECT positions FROM graph_layout:default;")
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let record: Option<GraphLayoutRecord> = res.take(0).unwrap_or(None);
+    Ok(record.map(|r| r.positions).unwrap_or_default())
+}
+
+#[tauri::command]
+async fn save_graph_positions(
+    state: State<'_, AppState>,
+    positions: HashMap<String, NodePosition>,
+) -> Result<(), String> {
+    state
+        .db
+        .query("UPSERT graph_layout:default SET positions = $positions;")
+        .bind(("positions", positions))
+        .await
+        .map_err(|e| format!("Failed to save graph positions: {}", e))?;
+    Ok(())
+}
+
+#[tauri::command]
+async fn clear_graph_positions(state: State<'_, AppState>) -> Result<(), String> {
+    state
+        .db
+        .query("DELETE graph_layout:default;")
+        .await
+        .map_err(|e| format!("Failed to clear graph positions: {}", e))?;
+    Ok(())
+}
+
 // --- CSV Handeling ---
 fn resolve_entity_name_rust(
     schema: &EntityTypeSchema,
@@ -1365,7 +1414,12 @@ pub fn run() {
             export_backup,
             import_backup,
             export_report_csv,
-            export_report_xlsx
+            export_report_xlsx,
+            export_report_csv,
+            export_report_xlsx,
+            fetch_graph_positions,
+            save_graph_positions,
+            clear_graph_positions
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

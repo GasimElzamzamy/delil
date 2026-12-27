@@ -113,7 +113,6 @@ onMounted(() => {
         <div v-if="entityViewMode === 'list'" class="entities-grid">
             <div v-for="item in entities" :key="item.id" class="entity-card">
                 <div class="card-main-info">
-                    <code>{{ item.id }}</code>
                     <h4>{{ getEntityDisplayName(item) }}</h4>
                     <span class="badge">{{ item.entity_type }}</span>
                 </div>

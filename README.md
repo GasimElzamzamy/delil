@@ -125,7 +125,7 @@ graph TD;
 
 ```bash
 # 1. Clone the repository
-git clone [https://github.com/YOUR_USERNAME/delil.git](https://github.com/YOUR_USERNAME/delil.git)
+git clone [https://github.com/GasimElzamzamy/delil.git](https://github.com/GasimElzamzamy/delil.git)
 cd delil
 
 # 2. Install frontend dependencies

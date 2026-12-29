@@ -33,10 +33,7 @@ Model, store, analyze, and visualize complex networks between companies, univers
 
 ## 🎥 Demo
 
-> **Tip:** Drag and drop a short `.mp4` (under 10 MB) or `.gif` directly into GitHub's README editor and replace the link below with the generated URL for an auto-playing video preview.
-
-https://github.com/user-attachments/assets/REPLACE_WITH_YOUR_DEMO_VIDEO_ID
-
+[![Watch the Delil Demo](docs/assets/map-workspace-connected.png)](https://youtu.be/PhuL5PP_PTk)
 ---
 
 ## 💡 Why Delil?

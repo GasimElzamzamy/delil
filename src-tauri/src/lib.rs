@@ -1360,7 +1360,23 @@ pub fn run() {
         .setup(|app| {
             let handle = app.handle().clone();
             tauri::async_runtime::block_on(async move {
-                let db = Surreal::new::<SurrealKv>("../.delil.db")
+                let db_path = if cfg!(debug_assertions) {
+                    // Dev (npm run tauri dev): keeps using your local folder with test records
+                    std::path::PathBuf::from("../.delil.db")
+                } else {
+                    // Release (npm run tauri build): official per-user OS data dir (starts clean & empty)
+                    let dir = handle
+                        .path()
+                        .app_local_data_dir()
+                        .expect("Failed to resolve app local data directory")
+                        .join("delil.db");
+
+                    std::fs::create_dir_all(&dir).expect("Failed to create database directory");
+
+                    dir
+                };
+
+                let db = Surreal::new::<SurrealKv>(db_path)
                     .await
                     .expect("Failed to start SurrealDB engine");
 

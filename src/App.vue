@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, onMounted, computed, watch } from 'vue';
+import { ref, onMounted } from 'vue';
 import { useDb } from './composables/useDb';
 import Sidebar, { type TabType } from './components/Sidebar.vue';
 import DashboardView from './views/DashboardView.vue';
@@ -13,65 +13,17 @@ import { useTheme } from './composables/useTheme';
 const {
   entities,
   people,
-  relationships,
-  relationTypes,
   loadEntities,
   loadPeople,
   loadRelationships,
   loadEntityTypes,
   loadRelationTypes,
-  linkNodes,
-  deleteEdge,
 } = useDb();
 
 useTheme();
 
 const activeTab = ref<TabType>('dashboard');
 
-// Relationship Form state
-const fromNodeId = ref('');
-const toNodeId = ref('');
-const relationType = ref('');
-
-const activeRelationSchema = computed(() =>
-  relationTypes.value.find((r) => r.name === relationType.value)
-);
-
-const filteredFromEntities = computed(() => {
-  const allowed = activeRelationSchema.value?.allowed_from || [];
-  return allowed.length === 0
-    ? entities.value
-    : entities.value.filter((e) => allowed.includes(e.entity_type));
-});
-
-const filteredToEntities = computed(() => {
-  const allowed = activeRelationSchema.value?.allowed_to || [];
-  return allowed.length === 0
-    ? entities.value
-    : entities.value.filter((e) => allowed.includes(e.entity_type));
-});
-
-async function handleRelationshipSubmit() {
-  if (!fromNodeId.value || !toNodeId.value) return;
-  try {
-    await linkNodes(fromNodeId.value, toNodeId.value, relationType.value);
-    fromNodeId.value = '';
-    toNodeId.value = '';
-  } catch (err: any) {
-    alert(err);
-  }
-}
-
-async function handleDeleteEdge(id: string) {
-  if (confirm(`Delete edge ${id}?`)) {
-    await deleteEdge(id);
-  }
-}
-// Clear selected endpoints if relationType changes so invalid selections aren't submitted
-watch(relationType, () => {
-  fromNodeId.value = '';
-  toNodeId.value = '';
-});
 
 onMounted(() => {
   loadEntities();

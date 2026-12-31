@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue';
-import cytoscape, { type Core, type Stylesheet } from 'cytoscape';
+import cytoscape, { type Core } from 'cytoscape';
 import { invoke } from '@tauri-apps/api/core';
 import Icon from '../components/Icon.vue';
 import { useTheme } from '../composables/useTheme';
@@ -389,7 +389,7 @@ function getLayoutOptions(name: GraphLayoutType) {
   } as any;
 }
 
-function getStyles(): Stylesheet[] {
+function getStyles(): any[] {
   const isDark = activeTheme.value === 'dark';
   const textColor = isDark ? '#e2e8f0' : '#1a202c';
   const edgeColor = isDark ? '#4a5568' : '#cbd5e0';

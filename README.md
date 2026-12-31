@@ -186,4 +186,7 @@ Information Systems Engineering — Kocaeli University
 
 ## 📄 License
 
-This project is open source — add your chosen license (e.g., [MIT](LICENSE)) here.
+**Source-Available — All Rights Reserved.**  
+Copyright © 2026 **Gasim Elzamzamy Hassan Ahmed**.
+
+This repository is publicly visible for portfolio, academic, and presentation purposes only. Commercial use, redistribution, or resale of this software or its source code is strictly prohibited without prior written permission. See [LICENSE](LICENSE) for details.

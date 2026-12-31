@@ -45,7 +45,6 @@ const fieldKey = ref('');
 const fieldLabel = ref('');
 const fieldType = ref<'text' | 'number' | 'select'>('text');
 const fieldRequired = ref(false);
-const fieldOptionsRaw = ref('');
 
 
 const labelTemplate = ref('');

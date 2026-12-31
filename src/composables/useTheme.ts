@@ -1,4 +1,5 @@
 import { ref, onMounted, onUnmounted } from 'vue';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 
 export type ThemeMode = 'system' | 'light' | 'dark';
 
@@ -16,6 +17,11 @@ function applyTheme() {
     }
     activeTheme.value = target;
     document.documentElement.setAttribute('data-theme', target);
+
+    // Sync the native Windows title bar
+    getCurrentWindow()
+        .setTheme(theme.value === 'system' ? null : target)
+        .catch(() => { });
 }
 
 export function useTheme() {

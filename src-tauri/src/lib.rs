@@ -1,7 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{BufRead, BufReader};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use surrealdb::Surreal;
@@ -1413,8 +1412,6 @@ pub fn run() {
             import_relationships_csv,
             export_backup,
             import_backup,
-            export_report_csv,
-            export_report_xlsx,
             export_report_csv,
             export_report_xlsx,
             fetch_graph_positions,

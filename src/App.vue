@@ -8,6 +8,7 @@ import EntitiesView from './views/EntitiesView.vue';
 import RelationshipsView from './views/RelationshipsView.vue';
 import DataTransferView from './views/DataTransferView.vue';
 import SettingsView from './views/SettingsView.vue';
+import { useTheme } from './composables/useTheme';
 
 const {
   entities,
@@ -22,6 +23,8 @@ const {
   linkNodes,
   deleteEdge,
 } = useDb();
+
+useTheme();
 
 const activeTab = ref<TabType>('dashboard');
 

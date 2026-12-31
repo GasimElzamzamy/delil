@@ -1,7 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{BufRead, BufReader};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use surrealdb::Surreal;
@@ -1361,7 +1360,23 @@ pub fn run() {
         .setup(|app| {
             let handle = app.handle().clone();
             tauri::async_runtime::block_on(async move {
-                let db = Surreal::new::<SurrealKv>("../.delil.db")
+                let db_path = if cfg!(debug_assertions) {
+                    // Dev (npm run tauri dev): keeps using your local folder with test records
+                    std::path::PathBuf::from("../.delil.db")
+                } else {
+                    // Release (npm run tauri build): official per-user OS data dir (starts clean & empty)
+                    let dir = handle
+                        .path()
+                        .app_local_data_dir()
+                        .expect("Failed to resolve app local data directory")
+                        .join("delil.db");
+
+                    std::fs::create_dir_all(&dir).expect("Failed to create database directory");
+
+                    dir
+                };
+
+                let db = Surreal::new::<SurrealKv>(db_path)
                     .await
                     .expect("Failed to start SurrealDB engine");
 
@@ -1413,8 +1428,6 @@ pub fn run() {
             import_relationships_csv,
             export_backup,
             import_backup,
-            export_report_csv,
-            export_report_xlsx,
             export_report_csv,
             export_report_xlsx,
             fetch_graph_positions,

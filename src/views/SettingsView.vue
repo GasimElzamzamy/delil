@@ -486,7 +486,7 @@ onMounted(() => {
           </div>
 
           <div v-if="unknownTemplateTokens.length > 0" class="token-warning">
-            Unknown field placeholder(s): <code>{{unknownTemplateTokens.map(t => '{' + t + '}').join(', ')}}</code> —
+            Unknown field placeholder(s): <code>{{ unknownTemplateTokens.map(t => '{' + t + '}').join(', ') }}</code> —
             click
             a field pill above to insert valid keys.
           </div>
